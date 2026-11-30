@@ -1,0 +1,2174 @@
+# -*- coding: utf-8 -*-
+"""
+CARTEL EXPRESS  ·  cartelería + cierres de vídeo
+------------------------------------------------
+  · PROYECTOS: cada proyecto agrupa sus piezas (plantillas).
+  · PIEZAS: 16:9, 9:16, Stories, Feed 4:5, Feed 1:1, A4 o tamaño personalizado.
+    Editor táctil con cajas de texto e imagen y fondo de color o foto.
+  · USAR una pieza: rellenas los campos (una o varias fechas) y
+      - exportas PNG o JPG, o
+      - la añades a un vídeo: encima de los últimos segundos (audio intacto)
+        o añadida al final del vídeo.
+
+Necesita: Python 3.10+, Flask, Pillow y FFmpeg.
+Se abre en el navegador:  http://IP-DEL-SERVIDOR:5080
+"""
+
+import copy
+import datetime
+import functools
+import json
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+import uuid
+from pathlib import Path
+
+from flask import (Flask, abort, jsonify, redirect, render_template_string,
+                   request, send_file, send_from_directory, url_for)
+from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
+
+# ============================================================
+#  AJUSTES
+# ============================================================
+VERSION = "3.2.0"
+REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
+PUERTO = 5080          # puerto de la web
+DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
+CALIDAD_CRF = 20       # vídeo: 18 = más calidad / 23 = archivos más pequeños
+CALIDAD_JPG = 92
+
+# ============================================================
+#  CARPETAS
+# ============================================================
+BASE = Path(__file__).resolve().parent
+DATOS = BASE / "cartel_datos"
+if not DATOS.exists() and (BASE / "cierre_datos").exists():     # datos de cuando se llamaba Cierre Express
+    (BASE / "cierre_datos").rename(DATOS)
+PROYECTOS = DATOS / "proyectos"
+RECURSOS = DATOS / "recursos"      # imágenes subidas (logos, fondos)
+FUENTES_DIR = DATOS / "fuentes"    # fuentes propias
+ENTRADAS = DATOS / "entradas"      # vídeos subidos
+SALIDAS = DATOS / "salidas"        # imágenes y vídeos terminados
+TEMP = DATOS / "temp"
+for _d in (DATOS, PROYECTOS, RECURSOS, FUENTES_DIR, ENTRADAS, SALIDAS, TEMP):
+    _d.mkdir(parents=True, exist_ok=True)
+
+SIN_VENTANA = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
+def buscar_programa(nombre):
+    for local in (BASE / f"{nombre}.exe", BASE / nombre):
+        if local.exists():
+            return str(local)
+    return shutil.which(nombre) or nombre
+
+
+FFMPEG = buscar_programa("ffmpeg")
+FFPROBE = buscar_programa("ffprobe")
+
+
+def nuevo_id():
+    return uuid.uuid4().hex[:10]
+
+
+def numero(v, defecto):
+    try:
+        x = float(v)
+        return defecto if x != x else round(x, 3)
+    except (TypeError, ValueError):
+        return defecto
+
+
+# ============================================================
+#  FORMATOS
+# ============================================================
+FORMATOS = {
+    "h169":    {"nombre": "16:9 horizontal",        "ancho": 1920, "alto": 1080},
+    "v916":    {"nombre": "9:16 vertical",          "ancho": 1080, "alto": 1920},
+    "stories": {"nombre": "Stories de Instagram",   "ancho": 1080, "alto": 1920},
+    "feed45":  {"nombre": "Feed de Instagram 4:5",  "ancho": 1080, "alto": 1350},
+    "feed11":  {"nombre": "Feed cuadrado 1:1",      "ancho": 1080, "alto": 1080},
+    "a4":      {"nombre": "A4 vertical (imprimir)", "ancho": 2480, "alto": 3508},
+    "a4h":     {"nombre": "A4 horizontal",          "ancho": 3508, "alto": 2480},
+    "custom":  {"nombre": "Personalizado",          "ancho": 1080, "alto": 1080},
+}
+
+# ============================================================
+#  FUENTES
+# ============================================================
+W = "C:/Windows/Fonts/"
+LIB = "/usr/share/fonts/truetype/liberation/"
+SISTEMA = {
+    "arial":     ("Arial",           {"r": [W + "arial.ttf", LIB + "LiberationSans-Regular.ttf"],
+                                      "b": [W + "arialbd.ttf", LIB + "LiberationSans-Bold.ttf"],
+                                      "i": [W + "ariali.ttf", LIB + "LiberationSans-Italic.ttf"],
+                                      "bi": [W + "arialbi.ttf", LIB + "LiberationSans-BoldItalic.ttf"]}),
+    "arialblack": ("Arial Black",    {"r": [W + "ariblk.ttf"]}),
+    "impact":    ("Impact",          {"r": [W + "impact.ttf"]}),
+    "bahn":      ("Bahnschrift",     {"r": [W + "bahnschrift.ttf"]}),
+    "segoe":     ("Segoe UI",        {"r": [W + "segoeui.ttf"], "b": [W + "segoeuib.ttf"],
+                                      "i": [W + "segoeuii.ttf"], "bi": [W + "segoeuiz.ttf"]}),
+    "verdana":   ("Verdana",         {"r": [W + "verdana.ttf"], "b": [W + "verdanab.ttf"],
+                                      "i": [W + "verdanai.ttf"], "bi": [W + "verdanaz.ttf"]}),
+    "trebuchet": ("Trebuchet MS",    {"r": [W + "trebuc.ttf"], "b": [W + "trebucbd.ttf"],
+                                      "i": [W + "trebucit.ttf"], "bi": [W + "trebucbi.ttf"]}),
+    "georgia":   ("Georgia",         {"r": [W + "georgia.ttf"], "b": [W + "georgiab.ttf"],
+                                      "i": [W + "georgiai.ttf"], "bi": [W + "georgiaz.ttf"]}),
+    "times":     ("Times New Roman", {"r": [W + "times.ttf", LIB + "LiberationSerif-Regular.ttf"],
+                                      "b": [W + "timesbd.ttf", LIB + "LiberationSerif-Bold.ttf"],
+                                      "i": [W + "timesi.ttf", LIB + "LiberationSerif-Italic.ttf"],
+                                      "bi": [W + "timesbi.ttf", LIB + "LiberationSerif-BoldItalic.ttf"]}),
+    "courier":   ("Courier New",     {"r": [W + "cour.ttf", LIB + "LiberationMono-Regular.ttf"],
+                                      "b": [W + "courbd.ttf", LIB + "LiberationMono-Bold.ttf"],
+                                      "i": [W + "couri.ttf", LIB + "LiberationMono-Italic.ttf"],
+                                      "bi": [W + "courbi.ttf", LIB + "LiberationMono-BoldItalic.ttf"]}),
+    "comic":     ("Comic Sans MS",   {"r": [W + "comic.ttf"], "b": [W + "comicbd.ttf"],
+                                      "i": [W + "comici.ttf"], "bi": [W + "comicz.ttf"]}),
+}
+FUENTE_EMERGENCIA = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
+FUENTES_JSON = DATOS / "fuentes.json"
+
+
+def fuentes_propias():
+    try:
+        lista = json.loads(FUENTES_JSON.read_text("utf-8"))
+    except Exception:
+        lista = []
+    return [f for f in lista if (FUENTES_DIR / f["archivo"]).exists()]
+
+
+def catalogo_fuentes():
+    """Fuentes disponibles: {id: {"nombre", "rutas": {variante: ruta}}}."""
+    cat = {}
+    for fid, (nombre, variantes) in SISTEMA.items():
+        rutas = {}
+        for v, candidatos in variantes.items():
+            ruta = next((c for c in candidatos if Path(c).exists()), None)
+            if ruta:
+                rutas[v] = ruta
+        if "r" in rutas:
+            cat[fid] = {"nombre": nombre, "rutas": rutas}
+    for f in fuentes_propias():
+        cat["u_" + f["id"]] = {"nombre": f["nombre"] + " ★", "rutas": {"r": str(FUENTES_DIR / f["archivo"])}}
+    if not cat:
+        for c in FUENTE_EMERGENCIA:
+            if Path(c).exists():
+                cat["arial"] = {"nombre": "Sans", "rutas": {"r": c}}
+    return cat
+
+
+def lista_fuentes_js():
+    return [{"id": k, "nombre": v["nombre"], "variantes": list(v["rutas"].keys())}
+            for k, v in catalogo_fuentes().items()]
+
+
+def resolver_fuente(fid, negrita, cursiva):
+    """Devuelve (ruta, negrita_simulada, cursiva_simulada)."""
+    cat = catalogo_fuentes()
+    f = cat.get(fid) or cat.get("arial") or next(iter(cat.values()), None)
+    if not f:
+        return None, negrita, cursiva
+    r = f["rutas"]
+    quiero = ("b" if negrita else "") + ("i" if cursiva else "") or "r"
+    if quiero in r:
+        return r[quiero], False, False
+    if quiero == "bi":
+        if "b" in r:
+            return r["b"], False, True
+        if "i" in r:
+            return r["i"], True, False
+    return r["r"], negrita, cursiva
+
+
+@functools.lru_cache(maxsize=512)
+def _fuente(ruta, tam):
+    try:
+        return ImageFont.truetype(ruta, max(1, int(tam)))
+    except Exception:
+        try:
+            return ImageFont.load_default(max(1, int(tam)))
+        except TypeError:
+            return ImageFont.load_default()
+
+
+# ============================================================
+#  MODELO: proyectos, piezas y cajas
+# ============================================================
+def caja_defecto(tipo="texto"):
+    return {
+        "id": nuevo_id()[:6], "tipo": tipo, "nombre": "Texto" if tipo == "texto" else "Imagen",
+        # contenido
+        "campo": "fijo", "texto": "", "fmt_fecha": "largo", "imagen": "", "ajuste": "contener",
+        # caja sobre el lienzo (en % del lienzo)
+        "x": 10, "y": 40, "w": 80, "h": 12,
+        # tipografía
+        "fuente": "arial", "tam": 8, "auto": True, "interlineado": 1.15, "espaciado": 0, "palabras": 0,
+        "negrita": True, "cursiva": False, "mayus": False,
+        "alin_h": "centro", "alin_v": "medio", "color": "#FFFFFF",
+        # estilo
+        "borde": 0, "borde_color": "#000000",
+        "sombra": False, "sombra_color": "#000000", "sombra_op": 70,
+        "sombra_x": 0.4, "sombra_y": 0.4, "sombra_blur": 0.8,
+        "relleno_color": "#000000", "relleno_op": 0, "radio": 0, "margen": 0,
+        "opacidad": 100,
+    }
+
+
+ENUMS = {"tipo": ["texto", "imagen"], "campo": ["fijo", "texto", "fecha", "hora"],
+         "alin_h": ["izquierda", "centro", "derecha"], "alin_v": ["arriba", "medio", "abajo"],
+         "ajuste": ["contener", "cubrir"], "fmt_fecha": ["largo", "corto", "numerico"]}
+
+
+def caja(tipo="texto", **datos):
+    c = caja_defecto(tipo)
+    c.update(datos)
+    return c
+
+
+def cajas_iniciales():
+    return [
+        caja("texto", nombre="Título", campo="texto", texto="TÍTULO DEL ESPECTÁCULO", x=7, y=10, w=86, h=20,
+             tam=12, mayus=True, sombra=True),
+        caja("texto", nombre="Subtítulo", campo="texto", texto="Subtítulo o artistas", x=10, y=32, w=80, h=8,
+             tam=5, negrita=False),
+        caja("texto", nombre="Fecha", campo="fecha", x=10, y=56, w=80, h=7, tam=6.5, color="#FF4FA3", mayus=True),
+        caja("texto", nombre="Hora", campo="hora", x=20, y=63.5, w=60, h=5, tam=5, color="#FF4FA3"),
+        caja("texto", nombre="Lugar", campo="texto", texto="Nombre de la sala · Ciudad", x=10, y=70, w=80, h=6,
+             tam=4, negrita=False),
+        caja("imagen", nombre="Logo", x=35, y=82, w=30, h=11),
+    ]
+
+
+def pieza_nueva(formato="v916", ancho=None, alto=None, nombre=None):
+    f = FORMATOS.get(formato, FORMATOS["v916"])
+    return {"id": nuevo_id(), "nombre": nombre or f["nombre"], "formato": formato,
+            "ancho": int(ancho or f["ancho"]), "alto": int(alto or f["alto"]),
+            "fondo": {"color": "#141414", "opacidad": 100, "imagen": "", "oscurecer": 35, "desenfoque": 0},
+            "cajas": cajas_iniciales(), "modificado": time.time()}
+
+
+def recurso_ok(nombre):
+    return (isinstance(nombre, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", nombre or "")
+            and (RECURSOS / nombre).exists())
+
+
+def color_ok(c, defecto):
+    return c if isinstance(c, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", c) else defecto
+
+
+def limpiar_caja(d):
+    c = caja_defecto(d.get("tipo") if d.get("tipo") in ENUMS["tipo"] else "texto")
+    for k, v in list(c.items()):
+        if k not in d:
+            continue
+        x = d[k]
+        if isinstance(v, bool):
+            c[k] = bool(x)
+        elif isinstance(v, (int, float)):
+            c[k] = numero(x, v)
+        else:
+            c[k] = str(x)[:3000]
+    for k, opciones in ENUMS.items():
+        if c[k] not in opciones:
+            c[k] = opciones[0]
+    for k in ("color", "borde_color", "sombra_color", "relleno_color"):
+        c[k] = color_ok(c[k], caja_defecto()[k])
+    if not recurso_ok(c["imagen"]):
+        c["imagen"] = ""
+    if not re.fullmatch(r"[A-Za-z0-9_]{1,20}", c["id"]):
+        c["id"] = nuevo_id()[:6]
+    c["w"] = max(0.5, c["w"])
+    c["h"] = max(0.5, c["h"])
+    c["tam"] = min(60, max(0.3, c["tam"]))
+    c["interlineado"] = min(4, max(0.5, c["interlineado"]))
+    return c
+
+
+def limpiar_pieza(d, previa=None):
+    p = previa.copy() if previa else pieza_nueva()
+    if isinstance(d.get("nombre"), str):
+        p["nombre"] = d["nombre"][:120] or "Pieza"
+    p["ancho"] = int(min(8000, max(64, numero(d.get("ancho"), p["ancho"]))))
+    p["alto"] = int(min(8000, max(64, numero(d.get("alto"), p["alto"]))))
+    fd = d.get("fondo") or {}
+    p["fondo"] = {"color": color_ok(fd.get("color"), "#141414"),
+                  "opacidad": min(100, max(0, numero(fd.get("opacidad"), 100))),
+                  "imagen": fd.get("imagen") if recurso_ok(fd.get("imagen")) else "",
+                  "oscurecer": min(95, max(0, numero(fd.get("oscurecer"), 35))),
+                  "desenfoque": min(20, max(0, numero(fd.get("desenfoque"), 0)))}
+    p["cajas"] = [limpiar_caja(c) for c in (d.get("cajas") or []) if isinstance(c, dict)][:80]
+    p["modificado"] = time.time()
+    return p
+
+
+_bloqueo = threading.RLock()
+
+
+def ruta_proyecto(pid):
+    if not re.fullmatch(r"[a-f0-9]{10}", pid or ""):
+        abort(404)
+    return PROYECTOS / f"{pid}.json"
+
+
+def cargar_proyecto(pid):
+    ruta = ruta_proyecto(pid)
+    if not ruta.exists():
+        abort(404)
+    with _bloqueo:
+        return json.loads(ruta.read_text("utf-8"))
+
+
+def guardar_proyecto(pr):
+    with _bloqueo:
+        ruta = ruta_proyecto(pr["id"])
+        tmp = ruta.with_suffix(".tmp")
+        tmp.write_text(json.dumps(pr, ensure_ascii=False, indent=1), "utf-8")
+        tmp.replace(ruta)
+
+
+def listar_proyectos():
+    lista = []
+    for f in PROYECTOS.glob("*.json"):
+        try:
+            lista.append(json.loads(f.read_text("utf-8")))
+        except Exception:
+            pass
+    return sorted(lista, key=lambda x: x.get("modificado", 0), reverse=True)
+
+
+def buscar_pieza(pr, tid):
+    for t in pr["piezas"]:
+        if t["id"] == tid:
+            return t
+    abort(404)
+
+
+# ============================================================
+#  TEXTOS
+# ============================================================
+DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
+         "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+
+
+def fecha_bonita(txt, estilo="largo"):
+    txt = (txt or "").strip()
+    try:
+        d = datetime.date.fromisoformat(txt)
+    except ValueError:
+        return txt
+    if estilo == "corto":
+        return f"{DIAS[d.weekday()][:3].capitalize()} {d.day} {MESES[d.month - 1][:3]}"
+    if estilo == "numerico":
+        return f"{d.day:02d}/{d.month:02d}/{d.year}"
+    return f"{DIAS[d.weekday()].capitalize()} {d.day} de {MESES[d.month - 1]}"
+
+
+def hora_bonita(txt):
+    txt = (txt or "").strip()
+    return f"{txt} h" if re.fullmatch(r"\d{1,2}:\d{2}", txt) else txt
+
+
+def proximo_sabado():
+    hoy = datetime.date.today()
+    return (hoy + datetime.timedelta(days=(5 - hoy.weekday()) % 7 or 7)).isoformat()
+
+
+def slug(txt):
+    txt = unicodedata.normalize("NFKD", txt or "").encode("ascii", "ignore").decode()
+    return re.sub(r"[^A-Za-z0-9]+", "-", txt).strip("-").lower()[:40]
+
+
+def texto_de_caja(c, valores, ejemplo):
+    if c["campo"] == "fijo":
+        t = c["texto"]
+    elif ejemplo:
+        t = c["texto"] or {"fecha": proximo_sabado(), "hora": "21:00"}.get(c["campo"], c["nombre"])
+    else:
+        t = str(valores.get(c["id"], ""))
+    if c["campo"] == "fecha":
+        t = fecha_bonita(t, c["fmt_fecha"])
+    elif c["campo"] == "hora":
+        t = hora_bonita(t)
+    t = (t or "").replace("\r", "").strip()
+    return t.upper() if c["mayus"] else t
+
+
+# ============================================================
+#  DIBUJO
+# ============================================================
+def rgb(txt, defecto="#FFFFFF"):
+    try:
+        return ImageColor.getrgb(txt)[:3]
+    except Exception:
+        return ImageColor.getrgb(defecto)[:3]
+
+
+def ancho_linea(linea, f, esp, ep=0):
+    return f.getlength(linea) + esp * len(linea) + ep * linea.count(" ")
+
+
+def partir(parrafo, f, ancho_max, esp, ep=0):
+    lineas, actual = [], ""
+    for palabra in parrafo.split():
+        prueba = (actual + " " + palabra).strip()
+        if not actual or ancho_linea(prueba, f, esp, ep) <= ancho_max:
+            actual = prueba
+        else:
+            lineas.append(actual)
+            actual = palabra
+    lineas.append(actual)
+    return lineas
+
+
+def maquetar(c, texto, iw, ih, base):
+    ruta, sb, si = resolver_fuente(c["fuente"], c["negrita"], c["cursiva"])
+    lh = float(c["interlineado"])
+    es = float(c["espaciado"])
+    ep = float(c.get("palabras", 0))
+
+    def medir(t):
+        f = _fuente(ruta, t)
+        lineas = []
+        for parrafo in texto.split("\n"):
+            lineas += partir(parrafo, f, iw, es * t, ep * t)
+        anchos = [ancho_linea(l, f, es * t, ep * t) for l in lineas]
+        return f, lineas, anchos, len(lineas) * t * lh
+
+    tmax = max(4, int(round(base * float(c["tam"]) / 100)))
+    if c["auto"]:
+        lo, hi, mejor = 4, tmax, None
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            r = medir(mid)
+            if r[3] <= ih + 1 and max(r[2] or [0]) <= iw + 1:
+                mejor, lo = (mid, r), mid + 1
+            else:
+                hi = mid - 1
+        t, r = mejor or (4, medir(4))
+    else:
+        t, r = tmax, medir(tmax)
+    f, lineas, anchos, total = r
+    return t, f, lineas, anchos, total, lh, es, ep, sb, si
+
+
+def mascara_redondeada(w, h, radio):
+    m = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(m).rounded_rectangle((0, 0, w - 1, h - 1), radius=radio, fill=255)
+    return m
+
+
+def dibujar_caja(lienzo, c, valores, ejemplo):
+    Wc, Hc = lienzo.size
+    base = min(Wc, Hc)
+    bx, by = Wc * float(c["x"]) / 100, Hc * float(c["y"]) / 100
+    bw, bh = max(1.0, Wc * float(c["w"]) / 100), max(1.0, Hc * float(c["h"]) / 100)
+    pad = base * float(c["margen"]) / 100
+    radio = int(base * float(c["radio"]) / 100)
+    sx, sy = base * float(c["sombra_x"]) / 100, base * float(c["sombra_y"]) / 100
+    sblur = base * float(c["sombra_blur"]) / 100
+
+    # --- preparar contenido ---
+    texto = None
+    if c["tipo"] == "texto":
+        texto = texto_de_caja(c, valores, ejemplo)
+        if not texto and float(c["relleno_op"]) <= 0:
+            return
+    elif not (c["imagen"] and (RECURSOS / c["imagen"]).exists()) and float(c["relleno_op"]) <= 0:
+        return
+
+    iw, ih = max(1.0, bw - 2 * pad), max(1.0, bh - 2 * pad)
+    maq = maquetar(c, texto, iw, ih, base) if texto else None
+
+    # zona de trabajo (caja + márgenes para sombra, borde y texto que se sale)
+    extra = base * 0.06 + abs(sx) + abs(sy) + sblur * 2
+    top, bottom = by, by + bh
+    if maq:
+        t, f, lineas, anchos, total, lh, es, ep, sb, si = maq
+        y_texto = by + pad + {"arriba": 0, "medio": (ih - total) / 2, "abajo": ih - total}[c["alin_v"]]
+        top, bottom = min(top, y_texto), max(bottom, y_texto + total)
+        extra += t * (float(c["borde"]) / 100 + 0.3)
+    rx0, ry0 = max(0, int(bx - extra)), max(0, int(top - extra))
+    rx1, ry1 = min(Wc, int(bx + bw + extra) + 1), min(Hc, int(bottom + extra) + 1)
+    if rx1 <= rx0 or ry1 <= ry0:
+        return
+    rw, rh = rx1 - rx0, ry1 - ry0
+    lx, ly = bx - rx0, by - ry0                   # caja en coordenadas locales
+    capa = Image.new("RGBA", (rw, rh), (0, 0, 0, 0))
+
+    # --- fondo de la caja ---
+    if float(c["relleno_op"]) > 0:
+        d = ImageDraw.Draw(capa)
+        d.rounded_rectangle((lx, ly, lx + bw, ly + bh), radius=radio,
+                            fill=rgb(c["relleno_color"]) + (int(255 * float(c["relleno_op"]) / 100),))
+
+    # --- imagen ---
+    if c["tipo"] == "imagen" and c["imagen"] and (RECURSOS / c["imagen"]).exists():
+        im = ImageOps.exif_transpose(Image.open(RECURSOS / c["imagen"])).convert("RGBA")
+        ax = {"izquierda": 0, "centro": 0.5, "derecha": 1}[c["alin_h"]]
+        ay = {"arriba": 0, "medio": 0.5, "abajo": 1}[c["alin_v"]]
+        cw, ch = max(1, int(round(iw))), max(1, int(round(ih)))
+        if c["ajuste"] == "cubrir":
+            im = ImageOps.fit(im, (cw, ch), Image.LANCZOS, centering=(ax, ay))
+            px, py = lx + pad, ly + pad
+        else:
+            esc = min(cw / im.width, ch / im.height)
+            im = im.resize((max(1, int(im.width * esc)), max(1, int(im.height * esc))), Image.LANCZOS)
+            px, py = lx + pad + (cw - im.width) * ax, ly + pad + (ch - im.height) * ay
+        cont = Image.new("RGBA", (rw, rh), (0, 0, 0, 0))
+        cont.paste(im, (int(round(px)), int(round(py))))
+        if radio > 0:
+            m = Image.new("L", (rw, rh), 0)
+            ImageDraw.Draw(m).rounded_rectangle((lx, ly, lx + bw, ly + bh), radius=radio, fill=255)
+            a = cont.getchannel("A")
+            cont.putalpha(Image.composite(a, Image.new("L", (rw, rh), 0), m))
+        capa = Image.alpha_composite(capa, cont)
+
+    # --- texto ---
+    if maq:
+        capa_t = Image.new("RGBA", (rw, rh), (0, 0, 0, 0))
+        d = ImageDraw.Draw(capa_t)
+        asc, desc = f.getmetrics()
+        esp = es * t
+        espal = ep * t
+        anch_neg = max(1, round(t * 0.035)) if sb else 0
+        borde = int(round(t * float(c["borde"]) / 100))
+        col = rgb(c["color"]) + (255,)
+        colb = rgb(c["borde_color"]) + (255,)
+        y0 = y_texto - ry0
+
+        def pintar(x, y, txt, relleno, grosor, color_grosor):
+            if not esp and not espal:
+                d.text((x, y), txt, font=f, fill=relleno, anchor="ls",
+                       stroke_width=grosor, stroke_fill=color_grosor)
+                return
+            for ch_ in txt:
+                d.text((x, y), ch_, font=f, fill=relleno, anchor="ls",
+                       stroke_width=grosor, stroke_fill=color_grosor)
+                x += f.getlength(ch_) + esp + (espal if ch_ == " " else 0)
+
+        for i, (linea, aw) in enumerate(zip(lineas, anchos)):
+            x = lx + pad + {"izquierda": 0, "centro": (iw - aw) / 2, "derecha": iw - aw}[c["alin_h"]]
+            yb = y0 + i * t * lh + (t * lh - (asc + desc)) / 2 + asc
+            if borde > 0:
+                pintar(x, yb, linea, colb, borde + anch_neg, colb)
+            pintar(x, yb, linea, col, anch_neg, col)
+        if si:
+            cy = y0 + total / 2
+            k = 0.22
+            capa_t = capa_t.transform(capa_t.size, Image.AFFINE, (1, k, -k * cy, 0, 1, 0), resample=Image.BICUBIC)
+        capa = Image.alpha_composite(capa, capa_t)
+
+    # --- opacidad y sombra ---
+    op = float(c["opacidad"]) / 100
+    if op < 1:
+        capa.putalpha(capa.getchannel("A").point(lambda v: int(v * op)))
+    if c["sombra"]:
+        alfa = capa.getchannel("A").point(lambda v: int(v * float(c["sombra_op"]) / 100))
+        sombra = Image.new("RGBA", (rw, rh), rgb(c["sombra_color"]) + (0,))
+        sombra.putalpha(alfa)
+        if sblur > 0:
+            sombra = sombra.filter(ImageFilter.GaussianBlur(sblur / 2))
+        movida = Image.new("RGBA", (rw, rh), (0, 0, 0, 0))
+        movida.paste(sombra, (int(round(sx)), int(round(sy))))
+        capa = Image.alpha_composite(movida, capa)
+    lienzo.alpha_composite(capa, (rx0, ry0))
+
+
+def renderizar(pieza, valores=None, escala=1.0, ejemplo=False):
+    """Dibuja la pieza. Devuelve imagen RGBA."""
+    valores = valores or {}
+    Wc = max(16, int(round(pieza["ancho"] * escala)))
+    Hc = max(16, int(round(pieza["alto"] * escala)))
+    fo = pieza["fondo"]
+    base = min(Wc, Hc)
+    lienzo = Image.new("RGBA", (Wc, Hc), rgb(fo["color"], "#141414") + (int(255 * float(fo["opacidad"]) / 100),))
+    if fo["imagen"] and (RECURSOS / fo["imagen"]).exists():
+        img = ImageOps.exif_transpose(Image.open(RECURSOS / fo["imagen"])).convert("RGB")
+        img = ImageOps.fit(img, (Wc, Hc), Image.LANCZOS)
+        if float(fo["desenfoque"]) > 0:
+            img = img.filter(ImageFilter.GaussianBlur(base * float(fo["desenfoque"]) / 200))
+        lienzo = img.convert("RGBA")
+        if float(fo["oscurecer"]) > 0:
+            lienzo = Image.alpha_composite(lienzo, Image.new("RGBA", (Wc, Hc), (0, 0, 0, int(255 * float(fo["oscurecer"]) / 100))))
+    for c in pieza["cajas"]:
+        try:
+            dibujar_caja(lienzo, c, valores, ejemplo)
+        except Exception as e:  # una caja rota no debe romper todo
+            print("Caja con problemas:", c.get("nombre"), e)
+    return lienzo
+
+
+def renderizar_para_video(pieza, valores, w, h):
+    """Encaja la pieza en el tamaño del vídeo (sin deformar)."""
+    esc = min(w / pieza["ancho"], h / pieza["alto"])
+    im = renderizar(pieza, valores, esc)
+    if im.size == (w, h):
+        return im
+    fo = pieza["fondo"]
+    lienzo = Image.new("RGBA", (w, h), rgb(fo["color"]) + (int(255 * float(fo["opacidad"]) / 100),))
+    lienzo.alpha_composite(im, ((w - im.width) // 2, (h - im.height) // 2))
+    return lienzo
+
+
+# ============================================================
+#  VÍDEO
+# ============================================================
+def analizar_video(ruta):
+    r = subprocess.run([FFPROBE, "-v", "error", "-print_format", "json",
+                        "-show_format", "-show_streams", str(ruta)],
+                       capture_output=True, text=True, timeout=120, **SIN_VENTANA)
+    info = json.loads(r.stdout or "{}")
+    streams = info.get("streams", [])
+    v = next((s for s in streams if s.get("codec_type") == "video"), None)
+    if not v:
+        raise ValueError("El archivo no parece un vídeo.")
+    w, h = int(v["width"]), int(v["height"])
+    rot = 0
+    try:
+        rot = int(float(v.get("tags", {}).get("rotate", 0)))
+    except Exception:
+        pass
+    for sd in v.get("side_data_list") or []:
+        if "rotation" in sd:
+            try:
+                rot = int(float(sd["rotation"]))
+            except Exception:
+                pass
+    if abs(rot) % 180 == 90:
+        w, h = h, w
+    dur = float(info.get("format", {}).get("duration") or v.get("duration") or 0)
+    fps = 30.0
+    try:
+        n, d = (v.get("avg_frame_rate") or v.get("r_frame_rate") or "30/1").split("/")
+        fps = float(n) / float(d) if float(d) else 30.0
+    except Exception:
+        pass
+    if not 1 < fps < 121:
+        fps = 30.0
+    return w, h, dur, fps, any(s.get("codec_type") == "audio" for s in streams)
+
+
+TRABAJOS = {}
+COLA = queue.Queue()
+
+
+def ejecutar_ffmpeg(cmd, duracion, trabajo):
+    log = TEMP / f"{trabajo['id']}.log"
+    with open(log, "w", encoding="utf-8", errors="ignore") as flog:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=flog, text=True, **SIN_VENTANA)
+        for linea in proc.stdout:
+            m = re.match(r"out_time_(?:us|ms)=(\d+)", linea.strip())
+            if m and duracion > 0:
+                trabajo["progreso"] = max(5, min(99, int(int(m.group(1)) / 1e6 / duracion * 100)))
+        proc.wait()
+    if proc.returncode != 0:
+        try:
+            txt = log.read_text("utf-8", errors="ignore").strip().splitlines()[-3:]
+        except Exception:
+            txt = []
+        raise RuntimeError(" | ".join(txt) or "FFmpeg ha fallado.")
+    log.unlink(missing_ok=True)
+
+
+def procesar(trabajo):
+    w, h, dur, fps, audio = analizar_video(trabajo["video"])
+    if dur <= 0:
+        raise ValueError("No se ha podido leer la duración del vídeo.")
+    w2, h2 = w - w % 2, h - h % 2
+    seg = max(0.1, numero(trabajo["segundos"], 5))
+    fundido = max(0.0, numero(trabajo["fundido"], 0.6))
+    png = TEMP / f"{trabajo['id']}.png"
+    renderizar_para_video(trabajo["pieza"], trabajo["valores"], w2, h2).save(png)
+    trabajo["progreso"] = 5
+    salida = SALIDAS / trabajo["archivo"]
+    comunes = ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(CALIDAD_CRF),
+               "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats"]
+
+    if trabajo["modo"] == "final":
+        total = dur + seg
+        fundido = min(fundido, seg)
+        fade = f",fade=t=in:st=0:d={fundido:.3f}" if fundido > 0 else ""
+        filtro = (f"[0:v]scale={w2}:{h2},setsar=1,format=yuv420p,fps={fps:.3f}[v0];"
+                  f"[1:v]scale={w2}:{h2},setsar=1,format=yuv420p{fade}[v1];"
+                  f"[v0][v1]concat=n=2:v=1:a=0[v]")
+        cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(trabajo["video"]),
+               "-loop", "1", "-framerate", f"{fps:.3f}", "-t", f"{seg:.3f}", "-i", str(png)]
+        if audio:
+            filtro += f";[0:a]apad=whole_dur={total:.3f}[a]"
+            cmd += ["-filter_complex", filtro, "-map", "[v]", "-map", "[a]", "-c:a", "aac", "-b:a", "192k"]
+        else:
+            cmd += ["-filter_complex", filtro, "-map", "[v]"]
+        cmd += comunes + ["-t", f"{total:.3f}", str(salida)]
+        ejecutar_ffmpeg(cmd, total, trabajo)
+    else:
+        seg = min(seg, dur)
+        inicio = max(0.0, dur - seg)
+        fundido = min(fundido, seg)
+        fade = f"fade=t=in:st=0:d={fundido:.3f}:alpha=1," if fundido > 0 else ""
+        filtro = (f"[0:v]scale={w2}:{h2},setsar=1[base];"
+                  f"[1:v]format=rgba,{fade}setpts=PTS-STARTPTS+{inicio:.3f}/TB[cierre];"
+                  f"[base][cierre]overlay=0:0:shortest=1,format=yuv420p[v]")
+
+        def comando(copiar):
+            cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(trabajo["video"]),
+                   "-loop", "1", "-framerate", f"{fps:.3f}", "-i", str(png),
+                   "-filter_complex", filtro, "-map", "[v]"]
+            if audio:
+                cmd += ["-map", "0:a:0"] + (["-c:a", "copy"] if copiar else ["-c:a", "aac", "-b:a", "192k"])
+            return cmd + comunes + ["-t", f"{dur:.3f}", str(salida)]
+        try:
+            ejecutar_ffmpeg(comando(True), dur, trabajo)        # audio tal cual
+        except RuntimeError:
+            ejecutar_ffmpeg(comando(False), dur, trabajo)
+    png.unlink(missing_ok=True)
+
+
+def trabajador():
+    while True:
+        trabajo = COLA.get()
+        trabajo["estado"] = "procesando"
+        try:
+            procesar(trabajo)
+            trabajo["drive"] = copiar_a_drive(SALIDAS / trabajo["archivo"], trabajo.get("proyecto", ""))
+            trabajo["estado"], trabajo["progreso"] = "listo", 100
+        except Exception as e:
+            trabajo["estado"], trabajo["error"] = "error", str(e)[:400]
+        finally:
+            COLA.task_done()
+
+
+def limpiar_antiguos():
+    while True:
+        limite = time.time() - DIAS_GUARDAR * 86400
+        for carpeta in (ENTRADAS, SALIDAS, TEMP):
+            for f in carpeta.glob("*"):
+                try:
+                    if f.is_file() and f.stat().st_mtime < limite:
+                        f.unlink()
+                except Exception:
+                    pass
+        time.sleep(6 * 3600)
+
+
+# ============================================================
+#  AJUSTES GUARDADOS, GOOGLE DRIVE Y ACTUALIZACIONES
+# ============================================================
+AJUSTES_JSON = DATOS / "ajustes.json"
+AJUSTES_BASE = {"drive_activo": True, "carpeta_drive": "", "token_github": ""}
+
+
+def cargar_ajustes():
+    try:
+        a = json.loads(AJUSTES_JSON.read_text("utf-8"))
+    except Exception:
+        a = {}
+    return {**AJUSTES_BASE, **{k: v for k, v in a.items() if k in AJUSTES_BASE}}
+
+
+def guardar_ajustes(a):
+    AJUSTES_JSON.write_text(json.dumps(a, ensure_ascii=False, indent=1), "utf-8")
+
+
+def detectar_drive():
+    """Busca la carpeta de Google Drive para ordenador (Mi unidad / My Drive)."""
+    nombres = ("Mi unidad", "My Drive")
+    candidatos = []
+    if os.name == "nt":
+        for letra in "GHIJKLMNOPQRSTUVWXYZDEF":
+            candidatos += [Path(f"{letra}:/{n}") for n in nombres]
+    casa = Path.home()
+    candidatos += [casa / n for n in nombres] + [casa / "Google Drive" / n for n in nombres] + [casa / "Google Drive"]
+    for c in candidatos:
+        try:
+            if c.is_dir():
+                return c
+        except OSError:
+            pass
+    return None
+
+
+def carpeta_drive():
+    """Carpeta de Drive donde se guardan las copias, o None si no hay."""
+    a = cargar_ajustes()
+    if not a["drive_activo"]:
+        return None
+    base = Path(a["carpeta_drive"]) if a["carpeta_drive"].strip() else detectar_drive()
+    if not base or not base.is_dir():
+        return None
+    return base / "Cartel Express"
+
+
+def nombre_carpeta(txt):
+    txt = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", txt or "").strip(" .")
+    return txt[:80] or "Sin proyecto"
+
+
+def copiar_a_drive(archivo, proyecto):
+    destino = carpeta_drive()
+    if not destino:
+        return False
+    try:
+        carpeta = destino / nombre_carpeta(proyecto)
+        carpeta.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(archivo, carpeta / Path(archivo).name)
+        return True
+    except Exception as e:
+        print("No se pudo copiar a Drive:", e)
+        return False
+
+
+def version_tupla(v):
+    try:
+        return tuple(int(x) for x in v.split("."))
+    except Exception:
+        return (0,)
+
+
+def descargar_de_github(ruta):
+    import urllib.request
+    url = f"https://api.github.com/repos/{REPO_GITHUB}/contents/{ruta}?ref=main"
+    pet = urllib.request.Request(url, headers={"Accept": "application/vnd.github.raw",
+                                               "User-Agent": "Cartel-Express"})
+    token = cargar_ajustes()["token_github"].strip()
+    if token:
+        pet.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(pet, timeout=30) as r:
+        return r.read().decode("utf-8")
+
+
+ACTUALIZACION = {"comprobado": 0, "disponible": "", "error": ""}
+
+
+def comprobar_actualizacion():
+    try:
+        codigo = descargar_de_github("cartel_express.py")
+        m = re.search(r'^VERSION = "([\d.]+)"', codigo, re.M)
+        remota = m.group(1) if m else ""
+        ACTUALIZACION.update(comprobado=time.time(), error="",
+                             disponible=remota if version_tupla(remota) > version_tupla(VERSION) else "")
+        return codigo if ACTUALIZACION["disponible"] else None
+    except Exception as e:
+        txt = str(e)
+        if "404" in txt:
+            txt = f"no encuentro el repositorio {REPO_GITHUB} en GitHub (¿está creado y es público?)"
+        ACTUALIZACION.update(comprobado=time.time(), error=txt[:200])
+        return None
+
+
+def vigilar_actualizaciones():
+    time.sleep(20)
+    while True:
+        comprobar_actualizacion()
+        time.sleep(6 * 3600)
+
+
+def reiniciar():
+    """Arranca una copia nueva del programa y cierra esta."""
+    time.sleep(1.5)
+    opciones = {"cwd": str(BASE)}
+    if os.name == "nt":
+        opciones["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        opciones["start_new_session"] = True
+    subprocess.Popen([sys.executable, str(BASE / "cartel_express.py")], **opciones)
+    os._exit(0)
+
+
+# ============================================================
+#  WEB
+# ============================================================
+app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024 * 1024
+
+
+def guardar_subida(archivo, carpeta, nombre, permitidas=None):
+    if not archivo or not archivo.filename:
+        return None
+    ext = Path(archivo.filename).suffix.lower()
+    if permitidas and ext not in permitidas:
+        return None
+    destino = carpeta / f"{nombre}{ext}"
+    archivo.save(destino)
+    return destino
+
+
+def enviar_imagen(img, max_lado=None):
+    if max_lado and max(img.size) > max_lado:
+        img = img.copy()
+        img.thumbnail((max_lado, max_lado), Image.LANCZOS)
+    ruta = TEMP / f"previa_{nuevo_id()}.png"
+    img.save(ruta)
+    resp = send_file(ruta, mimetype="image/png", max_age=0)
+    resp.call_on_close(lambda: ruta.unlink(missing_ok=True))
+    return resp
+
+
+def pagina(titulo, seccion, contenido):
+    return render_template_string(HTML_BASE, titulo=titulo, pagina=seccion, contenido=contenido)
+
+
+def nombre_salida(base, valores, pieza, ext):
+    partes = []
+    for c in pieza["cajas"]:
+        v = str(valores.get(c["id"], "")).strip()
+        if v and c["campo"] != "fijo":
+            partes.append(slug(v))
+        if len(partes) == 2:
+            break
+    return "_".join([x for x in [slug(base) or "pieza"] + partes if x] + [nuevo_id()[:4]]) + ext
+
+
+def etiqueta_valores(valores, pieza):
+    partes = []
+    for c in pieza["cajas"]:
+        v = str(valores.get(c["id"], "")).strip()
+        if v and c["campo"] != "fijo":
+            partes.append(fecha_bonita(v, c["fmt_fecha"]) if c["campo"] == "fecha" else hora_bonita(v) if c["campo"] == "hora" else v)
+    return " · ".join(partes[:3]) or pieza["nombre"]
+
+
+# ---------- proyectos ----------
+@app.get("/")
+def inicio():
+    return pagina("Proyectos", "proyectos", render_template_string(HTML_PROYECTOS, proyectos=listar_proyectos(),
+                                                           actualizacion=ACTUALIZACION["disponible"]))
+
+
+@app.post("/proyectos/nuevo")
+def proyecto_nuevo():
+    pr = {"id": nuevo_id(), "nombre": (request.form.get("nombre") or "").strip()[:100] or "Proyecto nuevo",
+          "piezas": [], "modificado": time.time()}
+    guardar_proyecto(pr)
+    return redirect(url_for("proyecto", pid=pr["id"]))
+
+
+@app.get("/p/<pid>")
+def proyecto(pid):
+    pr = cargar_proyecto(pid)
+    return pagina(pr["nombre"], "proyectos",
+                  render_template_string(HTML_PROYECTO, pr=pr, formatos=FORMATOS))
+
+
+@app.post("/p/<pid>/renombrar")
+def proyecto_renombrar(pid):
+    pr = cargar_proyecto(pid)
+    pr["nombre"] = (request.form.get("nombre") or "").strip()[:100] or pr["nombre"]
+    guardar_proyecto(pr)
+    return redirect(url_for("proyecto", pid=pid))
+
+
+@app.post("/p/<pid>/borrar")
+def proyecto_borrar(pid):
+    ruta_proyecto(pid).unlink(missing_ok=True)
+    return redirect(url_for("inicio"))
+
+
+@app.post("/p/<pid>/nueva")
+def pieza_crear(pid):
+    pr = cargar_proyecto(pid)
+    fmt = request.form.get("formato") if request.form.get("formato") in FORMATOS else "v916"
+    ancho = alto = None
+    if fmt == "custom":
+        ancho = int(min(8000, max(64, numero(request.form.get("ancho"), 1080))))
+        alto = int(min(8000, max(64, numero(request.form.get("alto"), 1080))))
+    t = pieza_nueva(fmt, ancho, alto)
+    if fmt == "custom":
+        t["nombre"] = f"Personalizado {ancho}×{alto}"
+    pr["piezas"].append(t)
+    pr["modificado"] = time.time()
+    guardar_proyecto(pr)
+    return redirect(url_for("pieza_editar", pid=pid, tid=t["id"]))
+
+
+@app.post("/p/<pid>/t/<tid>/duplicar")
+def pieza_duplicar(pid, tid):
+    pr = cargar_proyecto(pid)
+    t = copy.deepcopy(buscar_pieza(pr, tid))
+    fmt = request.form.get("formato")
+    t["id"] = nuevo_id()
+    if fmt in FORMATOS and fmt != "custom":
+        t["formato"], t["ancho"], t["alto"] = fmt, FORMATOS[fmt]["ancho"], FORMATOS[fmt]["alto"]
+        t["nombre"] = f"{t['nombre']} → {FORMATOS[fmt]['nombre']}"
+    else:
+        t["nombre"] += " (copia)"
+    t["modificado"] = time.time()
+    pr["piezas"].append(t)
+    guardar_proyecto(pr)
+    return redirect(url_for("pieza_editar", pid=pid, tid=t["id"]))
+
+
+@app.post("/p/<pid>/t/<tid>/borrar")
+def pieza_borrar(pid, tid):
+    pr = cargar_proyecto(pid)
+    pr["piezas"] = [t for t in pr["piezas"] if t["id"] != tid]
+    guardar_proyecto(pr)
+    return redirect(url_for("proyecto", pid=pid))
+
+
+@app.get("/p/<pid>/t/<tid>/editar")
+def pieza_editar(pid, tid):
+    pr = cargar_proyecto(pid)
+    t = buscar_pieza(pr, tid)
+    return pagina(t["nombre"], "proyectos",
+                  render_template_string(HTML_EDITOR, pr=pr, t=t, fuentes=lista_fuentes_js(),
+                                         formato_nombre=FORMATOS.get(t["formato"], FORMATOS["custom"])["nombre"]))
+
+
+@app.post("/p/<pid>/t/<tid>/guardar")
+def pieza_guardar(pid, tid):
+    pr = cargar_proyecto(pid)
+    for i, t in enumerate(pr["piezas"]):
+        if t["id"] == tid:
+            nueva = limpiar_pieza(request.get_json(force=True, silent=True) or {}, t)
+            nueva["id"], nueva["formato"] = t["id"], t["formato"]
+            pr["piezas"][i] = nueva
+            pr["modificado"] = time.time()
+            guardar_proyecto(pr)
+            return jsonify(ok=True)
+    abort(404)
+
+
+@app.post("/p/<pid>/t/<tid>/previa")
+def pieza_previa(pid, tid):
+    t = limpiar_pieza(request.get_json(force=True, silent=True) or {}, buscar_pieza(cargar_proyecto(pid), tid))
+    esc = min(1.0, 1400 / max(t["ancho"], t["alto"]))
+    return enviar_imagen(renderizar(t, {}, esc, ejemplo=True))
+
+
+@app.get("/p/<pid>/t/<tid>/mini.png")
+def pieza_mini(pid, tid):
+    t = buscar_pieza(cargar_proyecto(pid), tid)
+    return enviar_imagen(renderizar(t, {}, 360 / max(t["ancho"], t["alto"]), ejemplo=True))
+
+
+@app.get("/p/<pid>/t/<tid>/usar")
+def pieza_usar(pid, tid):
+    pr = cargar_proyecto(pid)
+    t = buscar_pieza(pr, tid)
+    return pagina(t["nombre"], "proyectos", render_template_string(HTML_USAR, pr=pr, t=t))
+
+
+@app.post("/p/<pid>/t/<tid>/previa_usar")
+def pieza_previa_usar(pid, tid):
+    t = buscar_pieza(cargar_proyecto(pid), tid)
+    try:
+        valores = json.loads(request.form.get("valores") or "{}")
+    except Exception:
+        valores = {}
+    esc = min(1.0, 1400 / max(t["ancho"], t["alto"]))
+    return enviar_imagen(renderizar(t, valores, esc))
+
+
+def filas_de(formulario):
+    try:
+        filas = json.loads(formulario.get("filas") or "[]")
+    except Exception:
+        filas = []
+    filas = [f for f in filas if isinstance(f, dict)]
+    return filas or [{}]
+
+
+@app.post("/p/<pid>/t/<tid>/exportar")
+def pieza_exportar(pid, tid):
+    pr = cargar_proyecto(pid)
+    t = buscar_pieza(pr, tid)
+    ext = ".jpg" if request.form.get("tipo") == "jpg" else ".png"
+    archivos = []
+    for valores in filas_de(request.form)[:50]:
+        im = renderizar(t, valores)
+        nombre = nombre_salida(t["nombre"], valores, t, ext)
+        dpi = (300, 300) if t["formato"] in ("a4", "a4h") else (72, 72)
+        if ext == ".jpg":
+            fondo = Image.new("RGB", im.size, rgb(t["fondo"]["color"]))
+            fondo.paste(im, mask=im.getchannel("A"))
+            fondo.save(SALIDAS / nombre, quality=CALIDAD_JPG, dpi=dpi)
+        else:
+            im.save(SALIDAS / nombre, dpi=dpi)
+        archivos.append({"archivo": nombre, "etiqueta": etiqueta_valores(valores, t),
+                         "drive": copiar_a_drive(SALIDAS / nombre, pr["nombre"])})
+    return jsonify(archivos=archivos)
+
+
+@app.post("/p/<pid>/t/<tid>/video")
+def pieza_video(pid, tid):
+    pr = cargar_proyecto(pid)
+    t = buscar_pieza(pr, tid)
+    video = request.files.get("video")
+    if not video or not video.filename:
+        return jsonify(error="Falta el vídeo."), 400
+    lote = nuevo_id()
+    ruta_video = guardar_subida(video, ENTRADAS, lote)
+    try:
+        analizar_video(ruta_video)
+    except Exception as e:
+        return jsonify(error=f"No puedo leer ese vídeo: {e}"), 400
+    ids = []
+    for valores in filas_de(request.form)[:30]:
+        tid2 = nuevo_id()
+        TRABAJOS[tid2] = {"id": tid2, "estado": "en cola", "progreso": 0, "error": "",
+                          "pieza": copy.deepcopy(t), "valores": {k: str(v) for k, v in valores.items()},
+                          "modo": "final" if request.form.get("modo") == "final" else "encima",
+                          "segundos": request.form.get("segundos") or 5, "fundido": request.form.get("fundido") or 0.5,
+                          "video": str(ruta_video), "etiqueta": etiqueta_valores(valores, t),
+                          "proyecto": pr["nombre"], "drive": False,
+                          "archivo": nombre_salida(Path(video.filename).stem, valores, t, ".mp4")}
+        COLA.put(TRABAJOS[tid2])
+        ids.append(tid2)
+    return jsonify(trabajos=ids)
+
+
+@app.get("/api/estado")
+def api_estado():
+    ids = [i for i in (request.args.get("ids") or "").split(",") if i]
+    return jsonify([{k: TRABAJOS[i][k] for k in ("id", "estado", "progreso", "error", "archivo", "etiqueta", "drive")}
+                    for i in ids if i in TRABAJOS])
+
+
+@app.post("/api/subir")
+def api_subir():
+    ruta = guardar_subida(request.files.get("archivo"), RECURSOS, nuevo_id(), {".png", ".jpg", ".jpeg", ".webp"})
+    if not ruta:
+        return jsonify(error="Usa una imagen PNG, JPG o WEBP."), 400
+    try:
+        with Image.open(ruta) as im:
+            im.verify()
+    except Exception:
+        ruta.unlink(missing_ok=True)
+        return jsonify(error="No puedo leer esa imagen."), 400
+    return jsonify(archivo=ruta.name)
+
+
+@app.get("/recurso/<path:nombre>")
+def recurso(nombre):
+    return send_from_directory(RECURSOS, nombre)
+
+
+# ---------- archivos generados ----------
+@app.get("/archivos")
+def archivos():
+    ocupados = {t["archivo"] for t in TRABAJOS.values() if t["estado"] != "listo"}
+    lista = []
+    for f in sorted(SALIDAS.glob("*"), key=lambda x: x.stat().st_mtime, reverse=True)[:60]:
+        if f.name in ocupados or not f.is_file():
+            continue
+        lista.append({"nombre": f.name, "video": f.suffix == ".mp4",
+                      "fecha": datetime.datetime.fromtimestamp(f.stat().st_mtime).strftime("%d/%m %H:%M"),
+                      "mb": f"{f.stat().st_size / 1048576:.1f}"})
+    return pagina("Archivos", "archivos", render_template_string(HTML_ARCHIVOS, lista=lista))
+
+
+@app.get("/ver/<path:nombre>")
+def ver(nombre):
+    return send_from_directory(SALIDAS, nombre, conditional=True)
+
+
+@app.get("/descargar/<path:nombre>")
+def descargar(nombre):
+    return send_from_directory(SALIDAS, nombre, as_attachment=True)
+
+
+@app.post("/borrar/<path:nombre>")
+def borrar(nombre):
+    ruta = (SALIDAS / nombre).resolve()
+    if ruta.parent == SALIDAS.resolve() and ruta.exists():
+        ruta.unlink()
+    return redirect(url_for("archivos"))
+
+
+# ---------- ajustes, Drive y actualizaciones ----------
+@app.get("/ajustes")
+def ajustes():
+    a = cargar_ajustes()
+    anterior = (BASE / "cartel_express.anterior.py").exists()
+    return pagina("Ajustes", "ajustes", render_template_string(
+        HTML_AJUSTES, a=a, detectada=detectar_drive(), destino=carpeta_drive(), version=VERSION,
+        repo=REPO_GITHUB, act=ACTUALIZACION, anterior=anterior, mensaje=request.args.get("m", "")))
+
+
+@app.post("/ajustes/guardar")
+def ajustes_guardar():
+    a = cargar_ajustes()
+    a["drive_activo"] = "drive_activo" in request.form
+    a["carpeta_drive"] = (request.form.get("carpeta_drive") or "").strip().strip('"')
+    if request.form.get("token_github") is not None and request.form.get("token_github") != "••••":
+        a["token_github"] = request.form.get("token_github", "").strip()
+    guardar_ajustes(a)
+    return redirect(url_for("ajustes", m="Ajustes guardados."))
+
+
+@app.post("/ajustes/probar_drive")
+def ajustes_probar_drive():
+    destino = carpeta_drive()
+    if not destino:
+        return redirect(url_for("ajustes", m="No encuentro la carpeta de Drive."))
+    try:
+        destino.mkdir(parents=True, exist_ok=True)
+        (destino / "LEEME.txt").write_text(
+            "Aquí guarda Cartel Express una copia de todo lo que generas, en una carpeta por proyecto.\n", "utf-8")
+        return redirect(url_for("ajustes", m=f"✅ Funciona. Mira en Drive la carpeta «Cartel Express»."))
+    except Exception as e:
+        return redirect(url_for("ajustes", m=f"No se pudo escribir en Drive: {e}"))
+
+
+@app.post("/ajustes/comprobar")
+def ajustes_comprobar():
+    comprobar_actualizacion()
+    if ACTUALIZACION["error"]:
+        m = "No pude conectar con GitHub: " + ACTUALIZACION["error"]
+    elif ACTUALIZACION["disponible"]:
+        m = f"Hay una versión nueva: {ACTUALIZACION['disponible']}."
+    else:
+        m = "Ya tienes la última versión."
+    return redirect(url_for("ajustes", m=m))
+
+
+def instalar_codigo(codigo):
+    """Valida el código nuevo, guarda copia del actual y lo sustituye."""
+    nuevo = BASE / "cartel_express.nuevo.py"
+    nuevo.write_text(codigo, "utf-8")
+    import py_compile
+    try:
+        py_compile.compile(str(nuevo), doraise=True)
+    except py_compile.PyCompileError:
+        nuevo.unlink(missing_ok=True)
+        raise RuntimeError("La versión descargada tiene errores; no se ha instalado.")
+    actual = BASE / "cartel_express.py"
+    shutil.copy2(actual, BASE / "cartel_express.anterior.py")
+    nuevo.replace(actual)
+
+
+@app.post("/ajustes/actualizar")
+def ajustes_actualizar():
+    if any(t["estado"] in ("en cola", "procesando") for t in TRABAJOS.values()):
+        return redirect(url_for("ajustes", m="Hay vídeos generándose. Espera a que terminen y vuelve a intentarlo."))
+    codigo = comprobar_actualizacion()
+    if not codigo:
+        return redirect(url_for("ajustes", m=ACTUALIZACION["error"] or "Ya tienes la última versión."))
+    try:
+        instalar_codigo(codigo)
+    except Exception as e:
+        return redirect(url_for("ajustes", m=str(e)))
+    threading.Thread(target=reiniciar, daemon=True).start()
+    return render_template_string(HTML_REINICIANDO, texto=f"Instalando la versión {ACTUALIZACION['disponible']}…")
+
+
+@app.post("/ajustes/volver")
+def ajustes_volver():
+    anterior = BASE / "cartel_express.anterior.py"
+    if not anterior.exists():
+        return redirect(url_for("ajustes"))
+    actual = BASE / "cartel_express.py"
+    tmp = BASE / "cartel_express.tmp.py"
+    shutil.copy2(actual, tmp)
+    shutil.copy2(anterior, actual)
+    tmp.replace(anterior)
+    threading.Thread(target=reiniciar, daemon=True).start()
+    return render_template_string(HTML_REINICIANDO, texto="Volviendo a la versión anterior…")
+
+
+@app.post("/ajustes/reiniciar")
+def ajustes_reiniciar():
+    threading.Thread(target=reiniciar, daemon=True).start()
+    return render_template_string(HTML_REINICIANDO, texto="Reiniciando…")
+
+
+@app.get("/api/version")
+def api_version():
+    return jsonify(version=VERSION)
+
+
+# ---------- fuentes ----------
+@app.get("/fuentes")
+def fuentes():
+    return pagina("Fuentes", "fuentes", render_template_string(HTML_FUENTES, fuentes=lista_fuentes_js()))
+
+
+@app.post("/fuentes/subir")
+def fuentes_subir():
+    fid = nuevo_id()
+    ruta = guardar_subida(request.files.get("archivo"), FUENTES_DIR, fid, {".ttf", ".otf"})
+    if ruta:
+        try:
+            f = ImageFont.truetype(str(ruta), 20)
+            familia, estilo = f.getname()
+            nombre = (request.form.get("nombre") or "").strip() or f"{familia} {estilo if estilo not in ('Regular', 'Normal') else ''}".strip()
+            lista = fuentes_propias()
+            lista.append({"id": fid, "archivo": ruta.name, "nombre": nombre[:60]})
+            FUENTES_JSON.write_text(json.dumps(lista, ensure_ascii=False, indent=1), "utf-8")
+        except Exception:
+            ruta.unlink(missing_ok=True)
+    return redirect(url_for("fuentes"))
+
+
+@app.post("/fuentes/<fid>/borrar")
+def fuentes_borrar(fid):
+    lista = fuentes_propias()
+    for f in lista:
+        if "u_" + f["id"] == fid:
+            (FUENTES_DIR / f["archivo"]).unlink(missing_ok=True)
+    FUENTES_JSON.write_text(json.dumps([f for f in lista if "u_" + f["id"] != fid], ensure_ascii=False), "utf-8")
+    return redirect(url_for("fuentes"))
+
+
+@app.get("/fuente/<fid>/<var>")
+def fuente_archivo(fid, var):
+    f = catalogo_fuentes().get(fid)
+    if not f or var not in f["rutas"]:
+        abort(404)
+    return send_file(f["rutas"][var], max_age=86400)
+
+
+# ============================================================
+#  PÁGINAS
+# ============================================================
+HTML_BASE = r"""<!doctype html>
+<html lang="es"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F4F1EC">
+<title>{{ titulo }} · Cartel Express</title>
+<style>
+:root{--fondo:#F4F1EC;--carta:#FFFFFF;--tinta:#1C1B1A;--suave:#77726B;--linea:#E3DED6;
+      --acento:#E8552D;--acento2:#FCE7DF;--ok:#2E8B57;--mal:#C0392B;--r:14px}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--fondo);color:var(--tinta);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{position:sticky;top:0;z-index:20;background:var(--fondo);border-bottom:1px solid var(--linea);
+  display:flex;align-items:center;gap:10px;padding:10px 14px}
+.marca{font-weight:800;letter-spacing:-.02em;font-size:17px;display:flex;align-items:center;gap:8px;white-space:nowrap}
+@media(max-width:480px){.marca span{display:none} nav a{padding:7px 8px}}
+.marca i{display:inline-block;width:20px;height:20px;border-radius:6px;background:var(--acento);box-shadow:inset -7px 0 0 var(--tinta)}
+nav{margin-left:auto;display:flex;gap:4px}
+nav a{color:var(--suave);text-decoration:none;padding:7px 10px;border-radius:999px;font-weight:600;font-size:14px}
+nav a.on{background:var(--tinta);color:#fff}
+main{max-width:820px;margin:0 auto;padding:14px 12px 110px}
+h1{font-size:22px;margin:6px 4px 12px}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--suave);margin:22px 4px 10px}
+.carta{background:var(--carta);border:1px solid var(--linea);border-radius:var(--r);padding:14px;margin-bottom:12px}
+label{display:block;font-size:13px;font-weight:600;color:var(--suave);margin:12px 0 5px}
+input[type=text],input[type=date],input[type=time],input[type=number],select,textarea{
+  width:100%;font:inherit;padding:10px 12px;border:1px solid var(--linea);border-radius:10px;background:#FBFAF8;color:var(--tinta)}
+textarea{min-height:70px;resize:vertical}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--acento);border-color:transparent}
+input[type=color]{width:100%;height:42px;border:1px solid var(--linea);border-radius:10px;padding:3px;background:#fff}
+input[type=range]{width:100%;accent-color:var(--acento)}
+.fila{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.fila3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:0;border-radius:12px;
+  padding:11px 15px;font:inherit;font-weight:700;cursor:pointer;text-decoration:none;background:var(--tinta);color:#fff}
+.btn.grande{width:100%;padding:15px;font-size:17px;background:var(--acento)}
+.btn.claro{background:var(--acento2);color:var(--acento)}
+.btn.borde{background:transparent;color:var(--tinta);border:1px solid var(--linea)}
+.btn.mini{padding:8px 11px;font-size:14px;border-radius:10px}
+.btn:disabled{opacity:.5}
+.nota{font-size:13px;color:var(--suave);margin:6px 2px 0}
+.acciones{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center}
+.chip{font-size:12px;background:var(--fondo);border-radius:99px;padding:3px 9px;color:var(--suave)}
+.check{display:flex;align-items:center;gap:10px;font-weight:600;color:var(--tinta);margin-top:12px;font-size:15px}
+.check input{width:20px;height:20px;accent-color:var(--acento)}
+.fija{position:fixed;left:0;right:0;bottom:0;z-index:15;padding:10px 12px calc(10px + env(safe-area-inset-bottom));
+  background:linear-gradient(transparent,var(--fondo) 30%)}
+.fija > div{max-width:820px;margin:0 auto;display:flex;gap:8px}
+.fija .btn{flex:1}
+.rejilla{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+.pieza img{width:100%;aspect-ratio:1;object-fit:contain;background:repeating-conic-gradient(#e8e4dd 0 25%,#f6f3ee 0 50%) 50%/16px 16px;border-radius:10px}
+.subir{display:block;border:2px dashed var(--linea);border-radius:var(--r);padding:22px 14px;text-align:center;
+  background:var(--carta);cursor:pointer;color:var(--suave);font-weight:600}
+.subir.ok{border-color:var(--acento);color:var(--tinta);background:var(--acento2)}
+.subir input{display:none}
+.barra{height:8px;background:var(--linea);border-radius:99px;overflow:hidden;margin-top:8px}
+.barra b{display:block;height:100%;width:0;background:var(--acento);transition:width .4s}
+.estado{font-size:13px;color:var(--suave)} .estado.mal{color:var(--mal)} .estado.ok{color:var(--ok)}
+video.res{width:100%;max-height:60vh;border-radius:10px;background:#000;margin-top:10px}
+.aviso{position:fixed;left:50%;top:64px;transform:translateX(-50%);z-index:40;background:var(--tinta);color:#fff;
+  padding:10px 18px;border-radius:99px;font-weight:600;opacity:0;transition:opacity .3s;pointer-events:none;white-space:nowrap}
+.aviso.ver{opacity:1}
+.seg{display:flex;gap:6px}
+.seg button{flex:1;padding:9px 4px;border:1px solid var(--linea);border-radius:10px;background:#FBFAF8;font:inherit;font-size:14px;cursor:pointer}
+.seg button.on{background:var(--tinta);color:#fff;border-color:var(--tinta)}
+</style></head><body>
+<header>
+  <a class="marca" href="/" style="color:inherit;text-decoration:none"><i></i><span>Cartel Express</span></a>
+  <nav>
+    <a href="/" class="{{ 'on' if pagina=='proyectos' }}">Proyectos</a>
+    <a href="/archivos" class="{{ 'on' if pagina=='archivos' }}">Archivos</a>
+    <a href="/fuentes" class="{{ 'on' if pagina=='fuentes' }}">Fuentes</a>
+    <a href="/ajustes" class="{{ 'on' if pagina=='ajustes' }}" title="Ajustes">⚙️</a>
+  </nav>
+</header>
+<main>{{ contenido|safe }}</main>
+<div class="aviso" id="aviso"></div>
+<script>
+function avisar(t){ const a=document.getElementById('aviso'); a.textContent=t; a.classList.add('ver');
+  clearTimeout(window._av); window._av=setTimeout(()=>a.classList.remove('ver'),2200); }
+</script>
+</body></html>"""
+
+
+HTML_PROYECTOS = r"""
+{% if actualizacion %}<a class="carta" href="/ajustes" style="display:block;text-decoration:none;color:inherit;border-color:var(--acento);background:var(--acento2)">
+  🆕 <b>Hay una versión nueva ({{ actualizacion }}).</b> Toca aquí para actualizar.</a>{% endif %}
+<h1>Proyectos</h1>
+<form class="carta" method="post" action="/proyectos/nuevo">
+  <label style="margin-top:0">Nuevo proyecto</label>
+  <div style="display:flex;gap:8px"><input type="text" name="nombre" placeholder="Ej.: Gira de invierno" required>
+  <button class="btn">Crear</button></div>
+</form>
+<div class="rejilla">
+{% for pr in proyectos %}
+  <a class="carta pieza" href="/p/{{ pr.id }}" style="color:inherit;text-decoration:none;margin:0">
+    {% if pr.piezas %}<img src="/p/{{ pr.id }}/t/{{ pr.piezas[0].id }}/mini.png?v={{ pr.piezas[0].modificado|int }}" alt="">
+    {% else %}<img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">{% endif %}
+    <b style="display:block;margin-top:8px">{{ pr.nombre }}</b>
+    <span class="nota">{{ pr.piezas|length }} pieza{{ '' if pr.piezas|length == 1 else 's' }}</span>
+  </a>
+{% else %}
+  <p class="nota">Todavía no hay proyectos. Crea el primero arriba.</p>
+{% endfor %}
+</div>
+"""
+
+
+HTML_PROYECTO = r"""
+<form method="post" action="/p/{{ pr.id }}/renombrar" style="display:flex;gap:8px;align-items:center;margin:4px 0 12px">
+  <input type="text" name="nombre" value="{{ pr.nombre }}" style="font-size:20px;font-weight:800">
+  <button class="btn mini borde">Renombrar</button>
+</form>
+
+<h2>Piezas</h2>
+<div class="rejilla">
+{% for t in pr.piezas %}
+  <div class="carta pieza" style="margin:0">
+    <a href="/p/{{ pr.id }}/t/{{ t.id }}/editar"><img src="/p/{{ pr.id }}/t/{{ t.id }}/mini.png?v={{ t.modificado|int }}" alt=""></a>
+    <b style="display:block;margin-top:8px;font-size:15px">{{ t.nombre }}</b>
+    <span class="nota">{{ t.ancho }}×{{ t.alto }}</span>
+    <div class="acciones">
+      <a class="btn mini" href="/p/{{ pr.id }}/t/{{ t.id }}/usar">▶ Usar</a>
+      <a class="btn mini borde" href="/p/{{ pr.id }}/t/{{ t.id }}/editar">✏️</a>
+    </div>
+    <details style="margin-top:8px"><summary class="nota" style="cursor:pointer">Más…</summary>
+      <form method="post" action="/p/{{ pr.id }}/t/{{ t.id }}/duplicar"><button class="btn mini borde" style="width:100%;margin-top:6px">Duplicar</button></form>
+      <form method="post" action="/p/{{ pr.id }}/t/{{ t.id }}/duplicar">
+        <select name="formato" style="margin-top:6px;padding:7px">
+          {% for k, f in formatos.items() if k != 'custom' %}<option value="{{ k }}">{{ f.nombre }}</option>{% endfor %}
+        </select>
+        <button class="btn mini borde" style="width:100%;margin-top:6px">Copiar a otro formato</button></form>
+      <form method="post" action="/p/{{ pr.id }}/t/{{ t.id }}/borrar" onsubmit="return confirm('¿Borrar esta pieza?')">
+        <button class="btn mini borde" style="width:100%;margin-top:6px;color:var(--mal)">Borrar</button></form>
+    </details>
+  </div>
+{% else %}
+  <p class="nota">Este proyecto aún no tiene piezas.</p>
+{% endfor %}
+</div>
+
+<h2>Nueva pieza</h2>
+<form class="carta" method="post" action="/p/{{ pr.id }}/nueva">
+  <label style="margin-top:0">Formato</label>
+  <select name="formato" id="selFormato" onchange="document.getElementById('medidas').style.display=this.value==='custom'?'grid':'none'">
+    {% for k, f in formatos.items() %}<option value="{{ k }}">{{ f.nombre }}{% if k != 'custom' %} · {{ f.ancho }}×{{ f.alto }}{% endif %}</option>{% endfor %}
+  </select>
+  <div class="fila" id="medidas" style="display:none">
+    <div><label>Ancho (px)</label><input type="number" name="ancho" value="1080" min="64" max="8000"></div>
+    <div><label>Alto (px)</label><input type="number" name="alto" value="1080" min="64" max="8000"></div>
+  </div>
+  <button class="btn grande" style="margin-top:14px">＋ Crear pieza</button>
+</form>
+
+<form method="post" action="/p/{{ pr.id }}/borrar" onsubmit="return confirm('¿Borrar el proyecto entero con todas sus piezas?')" style="margin-top:30px">
+  <button class="btn mini borde" style="color:var(--mal)">Borrar proyecto</button>
+</form>
+"""
+
+
+HTML_ARCHIVOS = r"""
+<h1>Archivos generados</h1>
+<p class="nota">Se borran solos a los pocos días. Descarga lo que quieras guardar.</p>
+{% for a in lista %}
+<div class="carta">
+  {% if a.video %}<video class="res" src="/ver/{{ a.nombre }}" controls playsinline preload="metadata"></video>
+  {% else %}<img src="/ver/{{ a.nombre }}" style="max-width:100%;max-height:50vh;display:block;border-radius:8px" loading="lazy" alt="">{% endif %}
+  <div style="word-break:break-all;margin-top:8px;font-size:14px">{{ a.nombre }}</div>
+  <div class="acciones">
+    <span class="chip">{{ a.fecha }}</span><span class="chip">{{ a.mb }} MB</span>
+    <a class="btn mini" href="/descargar/{{ a.nombre }}">⬇️ Descargar</a>
+    <form method="post" action="/borrar/{{ a.nombre }}" style="margin:0" onsubmit="return confirm('¿Borrar?')"><button class="btn mini borde">Borrar</button></form>
+  </div>
+</div>
+{% else %}<p class="nota">Aún no has generado nada.</p>{% endfor %}
+"""
+
+
+HTML_FUENTES = r"""
+<h1>Fuentes</h1>
+<form class="carta" method="post" action="/fuentes/subir" enctype="multipart/form-data">
+  <label style="margin-top:0">Subir fuente propia (.ttf u .otf)</label>
+  <input type="file" name="archivo" accept=".ttf,.otf" required>
+  <label>Nombre (opcional)</label><input type="text" name="nombre" placeholder="Se lee del archivo si lo dejas vacío">
+  <button class="btn" style="margin-top:12px">Subir</button>
+  <p class="nota">Consejo: si una fuente tiene negrita o cursiva en archivos separados, súbelos como fuentes distintas.</p>
+</form>
+<h2>Disponibles</h2>
+<div class="carta">
+{% for f in fuentes %}
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--linea)">
+    <span style="font-family:'FX_{{ f.id }}';font-size:24px">{{ f.nombre }}</span>
+    {% if f.id.startswith('u_') %}
+    <form method="post" action="/fuentes/{{ f.id }}/borrar" style="margin:0" onsubmit="return confirm('¿Quitar esta fuente?')"><button class="btn mini borde">Quitar</button></form>
+    {% else %}<span class="chip">del sistema</span>{% endif %}
+  </div>
+{% endfor %}
+</div>
+<script>const FUENTES = {{ fuentes|tojson }};
+FUENTES.forEach(f => new FontFace('FX_'+f.id, `url(/fuente/${f.id}/r)`).load().then(x => document.fonts.add(x)).catch(()=>{}));</script>
+"""
+
+
+HTML_USAR = r"""
+<div style="display:flex;align-items:center;gap:8px;margin:4px 0 8px">
+  <a class="btn mini borde" href="/p/{{ pr.id }}">←</a>
+  <h1 style="margin:0;font-size:19px">{{ t.nombre }}</h1>
+</div>
+<p class="nota">{{ pr.nombre }} · {{ t.ancho }}×{{ t.alto }}</p>
+
+<h2>Datos</h2>
+<div id="filas"></div>
+<button class="btn borde" style="width:100%" type="button" onclick="anadirFila()">＋ Añadir otra fecha (una pieza por cada una)</button>
+<button class="btn claro" style="width:100%;margin-top:10px" type="button" onclick="verPrevia()">👁️ Ver cómo queda</button>
+<img id="previa" style="display:none;max-width:100%;max-height:70vh;margin:10px auto 0;border-radius:8px" alt="">
+
+<h2>Exportar imagen</h2>
+<div class="carta">
+  <div class="seg" id="segTipo"><button type="button" data-v="png" class="on">PNG</button><button type="button" data-v="jpg">JPG</button></div>
+  <button class="btn grande" style="margin-top:12px" type="button" onclick="exportar()">⬇️ Exportar imagen</button>
+  <div id="resImg"></div>
+</div>
+
+<h2>Añadir a un vídeo</h2>
+<div class="carta">
+  <label class="subir" id="cajaVideo"><input type="file" id="video" accept="video/*"><span id="txtVideo">📹 Elegir vídeo</span></label>
+  <p class="nota" id="infoVideo"></p>
+  <label>Cómo se añade</label>
+  <div class="seg" id="segModo">
+    <button type="button" data-v="encima" class="on">Encima del final</button>
+    <button type="button" data-v="final">Añadir al final</button>
+  </div>
+  <p class="nota" id="explModo"></p>
+  <div class="fila">
+    <div><label id="lblSeg">Segundos</label><input type="number" id="segundos" value="5" min="0.5" step="0.5"></div>
+    <div><label>Fundido de entrada (s)</label><input type="number" id="fundido" value="0.5" min="0" step="0.1"></div>
+  </div>
+  <button class="btn grande" style="margin-top:14px" id="btnVideo" type="button" onclick="generarVideo()">🎬 Generar vídeo</button>
+  <div id="resVideo"></div>
+</div>
+
+<script>const T = {{ t|tojson }}; const URLP = '/p/{{ pr.id }}/t/{{ t.id }}';</script>
+<script>{% raw %}
+const $ = id => document.getElementById(id);
+const campos = T.cajas.filter(c => c.tipo === 'texto' && c.campo !== 'fijo');
+let tipo = 'png', modo = 'encima', info = null;
+
+function seg(id, fn){ document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => {
+  document.querySelectorAll(`#${id} button`).forEach(x => x.classList.toggle('on', x === b)); fn(b.dataset.v); }); }
+seg('segTipo', v => tipo = v);
+seg('segModo', v => { modo = v; explicar(); });
+function explicar(){
+  $('lblSeg').textContent = modo === 'encima' ? 'Segundos antes del final' : 'Segundos que dura al final';
+  $('explModo').textContent = modo === 'encima'
+    ? 'La pieza aparece encima de los últimos segundos del vídeo. El audio queda intacto.'
+    : 'La pieza se añade después del vídeo durante esos segundos (el vídeo dura más). El audio original se mantiene y el final queda en silencio.';
+  infoVideo();
+}
+function infoVideo(){
+  if(!info){ $('infoVideo').textContent = ''; return; }
+  const s = parseFloat($('segundos').value || 0), coma = n => n.toFixed(1).replace('.', ',');
+  $('infoVideo').textContent = `Dura ${coma(info.d)} s · ${info.w}×${info.h} · ` + (modo === 'encima'
+    ? `la pieza entra en el segundo ${coma(Math.max(0, info.d - s))}` : `el resultado durará ${coma(info.d + s)} s`);
+}
+$('segundos').oninput = infoVideo;
+$('video').onchange = e => {
+  const f = e.target.files[0]; if(!f) return;
+  $('cajaVideo').classList.add('ok'); $('txtVideo').textContent = '📹 ' + f.name;
+  const v = document.createElement('video'); v.preload = 'metadata'; v.muted = true;
+  v.onloadedmetadata = () => { info = {w: v.videoWidth, h: v.videoHeight, d: v.duration || 0}; infoVideo(); URL.revokeObjectURL(v.src); };
+  v.src = URL.createObjectURL(f);
+};
+
+function renumerar(){ const t = document.querySelectorAll('#filas .fila-datos');
+  t.forEach((c, i) => { c.querySelector('.num').textContent = t.length > 1 ? 'Versión ' + (i+1) : 'Datos';
+    c.querySelector('.x').style.visibility = t.length > 1 ? 'visible' : 'hidden'; }); }
+function anadirFila(){
+  const ant = document.querySelector('#filas .fila-datos:last-child');
+  const n = document.createElement('div'); n.className = 'carta fila-datos'; n.style.borderLeft = '4px solid var(--acento)';
+  n.innerHTML = '<div style="display:flex;justify-content:space-between;font-weight:700"><span class="num"></span><button type="button" class="x" style="background:none;border:0;font-size:24px;color:var(--suave)">×</button></div>';
+  if(!campos.length) n.insertAdjacentHTML('beforeend', '<p class="nota">Esta pieza no tiene campos para rellenar: todo es fijo.</p>');
+  campos.forEach(c => {
+    const l = document.createElement('label'); l.textContent = c.nombre || 'Texto';
+    let i;
+    if(c.campo === 'fecha'){ i = document.createElement('input'); i.type = 'date'; }
+    else if(c.campo === 'hora'){ i = document.createElement('input'); i.type = 'time'; }
+    else { i = document.createElement('textarea'); i.rows = 1; i.style.minHeight = '44px'; i.placeholder = c.texto || ''; }
+    i.dataset.k = c.id;
+    if(ant && c.campo !== 'fecha'){ const a = ant.querySelector(`[data-k="${c.id}"]`); if(a) i.value = a.value; }
+    else if(!ant && c.campo === 'texto') i.value = c.texto || '';
+    n.append(l, i);
+  });
+  n.querySelector('.x').onclick = () => { n.remove(); renumerar(); };
+  $('filas').appendChild(n); renumerar();
+}
+function filas(){ return [...document.querySelectorAll('#filas .fila-datos')].map(f => {
+  const o = {}; f.querySelectorAll('[data-k]').forEach(i => o[i.dataset.k] = i.value); return o; }); }
+
+async function verPrevia(){
+  const fd = new FormData(); fd.append('valores', JSON.stringify(filas()[0] || {}));
+  const r = await fetch(URLP + '/previa_usar', {method: 'POST', body: fd});
+  const img = $('previa'); img.src = URL.createObjectURL(await r.blob()); img.style.display = 'block';
+  img.scrollIntoView({behavior: 'smooth', block: 'center'});
+}
+async function exportar(){
+  avisar('Generando…');
+  const fd = new FormData(); fd.append('tipo', tipo); fd.append('filas', JSON.stringify(filas()));
+  const r = await fetch(URLP + '/exportar', {method: 'POST', body: fd});
+  const j = await r.json().catch(() => ({}));
+  if(!r.ok){ alert(j.error || 'Error al exportar'); return; }
+  $('resImg').innerHTML = j.archivos.map(a => `<div style="margin-top:14px"><b style="font-size:14px">${a.etiqueta}</b>
+    <img src="/ver/${a.archivo}" style="max-width:100%;max-height:50vh;display:block;margin-top:6px;border-radius:8px" alt="">
+    <div class="acciones"><a class="btn mini" href="/descargar/${a.archivo}">⬇️ Descargar ${tipo.toUpperCase()}</a>${a.drive ? '<span class="chip">☁️ Copiado a Drive</span>' : ''}</div></div>`).join('');
+  $('resImg').scrollIntoView({behavior: 'smooth'});
+}
+function generarVideo(){
+  const f = $('video').files[0]; if(!f){ alert('Primero elige el vídeo.'); return; }
+  const fd = new FormData(); fd.append('video', f); fd.append('filas', JSON.stringify(filas()));
+  fd.append('modo', modo); fd.append('segundos', $('segundos').value); fd.append('fundido', $('fundido').value);
+  const btn = $('btnVideo'); btn.disabled = true;
+  const caja = $('resVideo');
+  caja.innerHTML = `<div style="margin-top:12px"><div class="estado">Subiendo vídeo… <b>0%</b></div><div class="barra"><b></b></div></div>`;
+  const xhr = new XMLHttpRequest(); xhr.open('POST', URLP + '/video');
+  xhr.upload.onprogress = e => { if(e.lengthComputable){ const p = Math.round(e.loaded / e.total * 100);
+    caja.querySelector('.estado b').textContent = p + '%'; caja.querySelector('.barra b').style.width = p + '%'; } };
+  xhr.onload = () => {
+    btn.disabled = false; let r = {}; try{ r = JSON.parse(xhr.responseText); }catch(e){}
+    if(xhr.status !== 200){ caja.innerHTML = `<p class="estado mal">❌ ${r.error || 'Error al subir'}</p>`; return; }
+    caja.innerHTML = r.trabajos.map(id => `<div id="t_${id}" style="margin-top:14px"><b class="et">En cola…</b><div class="estado">Esperando</div><div class="barra"><b></b></div></div>`).join('');
+    vigilar(r.trabajos);
+  };
+  xhr.onerror = () => { btn.disabled = false; caja.innerHTML = '<p class="estado mal">❌ Se cortó la conexión</p>'; };
+  xhr.send(fd);
+}
+function vigilar(ids){
+  const pend = new Set(ids);
+  const t = setInterval(async () => {
+    let d = []; try{ d = await (await fetch('/api/estado?ids=' + [...pend].join(','))).json(); }catch(e){ return; }
+    d.forEach(x => { const c = $('t_' + x.id); if(!c) return;
+      c.querySelector('.et').textContent = x.etiqueta; const e = c.querySelector('.estado');
+      if(x.estado === 'listo'){ pend.delete(x.id); e.textContent = '✅ Listo'; e.className = 'estado ok'; c.querySelector('.barra').remove();
+        c.insertAdjacentHTML('beforeend', `<video class="res" src="/ver/${x.archivo}" controls playsinline preload="metadata"></video>
+          <div class="acciones"><a class="btn" href="/descargar/${x.archivo}">⬇️ Descargar vídeo</a>${x.drive ? '<span class="chip">☁️ Copiado a Drive</span>' : ''}</div>`); }
+      else if(x.estado === 'error'){ pend.delete(x.id); e.textContent = '❌ ' + x.error; e.className = 'estado mal'; }
+      else { e.textContent = x.estado === 'en cola' ? 'En cola…' : `Procesando… ${x.progreso}%`; c.querySelector('.barra b').style.width = x.progreso + '%'; }
+    });
+    if(!pend.size) clearInterval(t);
+  }, 1500);
+}
+explicar(); anadirFila();
+{% endraw %}</script>
+"""
+
+
+HTML_EDITOR = r"""
+<style>
+main{padding-top:8px}
+.cab{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+.cab input{font-weight:800}
+.herr{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px;margin-bottom:6px}
+.herr .btn{white-space:nowrap;flex:0 0 auto}
+#zona{display:flex;justify-content:center}
+#esc{position:relative;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;
+  background:repeating-conic-gradient(#cfcac2 0 25%,#ece8e1 0 50%) 50%/20px 20px;box-shadow:0 2px 12px rgba(0,0,0,.15)}
+#bgColor,#bgImg,#bgVelo{position:absolute;inset:0;pointer-events:none}
+#bgImg{background-size:cover;background-position:center}
+#bgVelo{background:#000}
+.el{position:absolute;touch-action:none;box-sizing:border-box;display:flex;flex-direction:column;cursor:move}
+.el .tx{width:100%;white-space:pre-line;overflow-wrap:normal;paint-order:stroke fill}
+.el img{width:100%;height:100%;display:block;pointer-events:none}
+.el.vacia{outline:1px dashed rgba(255,255,255,.6);outline-offset:-1px}
+.el.vacia::after{content:attr(data-n);position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,.8);font:600 11px system-ui;text-shadow:0 0 3px #000}
+#esc.editando .el{outline:1px dashed rgba(255,255,255,.35);outline-offset:0}
+.el.sel{outline:2px solid var(--acento)!important;z-index:50}
+.asa{display:none;position:absolute;right:-11px;bottom:-11px;width:24px;height:24px;border-radius:50%;
+  background:var(--acento);border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);cursor:nwse-resize;z-index:60}
+.el.sel .asa{display:block}
+.guia{position:absolute;pointer-events:none;z-index:70;display:none}
+#guiaV{top:0;bottom:0;width:0;border-left:1px dashed #00E5FF}
+#guiaH{left:0;right:0;height:0;border-top:1px dashed #00E5FF}
+#seguras{position:absolute;inset:0;pointer-events:none;z-index:40;display:none}
+#seguras div{position:absolute;left:0;right:0;background:rgba(255,0,80,.18);border:1px dashed rgba(255,0,80,.7);
+  color:#fff;font:600 10px system-ui;display:flex;align-items:center;justify-content:center;text-shadow:0 0 2px #000}
+.capas{display:flex;gap:6px;overflow-x:auto;margin-top:10px;padding-bottom:4px}
+.capas button{flex:0 0 auto;border:1px solid var(--linea);background:var(--carta);border-radius:99px;padding:7px 12px;font:inherit;font-size:14px;cursor:pointer;white-space:nowrap}
+.capas button.on{border-color:var(--acento);background:var(--acento2);color:var(--acento);font-weight:700}
+.pestanas{display:flex;gap:4px;margin:-4px -4px 6px}
+.pestanas button{flex:1;padding:10px 4px;border:0;border-bottom:3px solid transparent;background:none;font:inherit;font-weight:700;color:var(--suave);cursor:pointer}
+.pestanas button.on{color:var(--tinta);border-bottom-color:var(--acento)}
+.estilos{display:flex;gap:6px;margin-top:10px}
+.estilos button{flex:1;padding:10px;border:1px solid var(--linea);border-radius:10px;background:#FBFAF8;font:inherit;font-size:17px;cursor:pointer}
+.estilos button.on{background:var(--tinta);color:#fff}
+.pos9{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;max-width:220px}
+.pos9 button{aspect-ratio:1.6;border:1px solid var(--linea);border-radius:8px;background:#FBFAF8;cursor:pointer;font-size:16px}
+.bloque{border-top:1px solid var(--linea);margin-top:14px;padding-top:4px}
+.bloque > b{display:block;margin-top:8px;font-size:14px}
+#real{display:none;max-width:100%;max-height:70vh;margin:10px auto 0;border-radius:6px;box-shadow:0 2px 10px rgba(0,0,0,.2)}
+</style>
+
+<div class="cab">
+  <a class="btn mini borde" href="/p/{{ pr.id }}">←</a>
+  <input type="text" id="nombre" placeholder="Nombre de la pieza">
+  <span class="chip" style="white-space:nowrap">{{ t.ancho }}×{{ t.alto }}</span>
+</div>
+<div class="herr">
+  <button class="btn mini claro" type="button" onclick="anadir('texto')">＋ Texto</button>
+  <button class="btn mini claro" type="button" onclick="anadir('imagen')">＋ Imagen</button>
+  <button class="btn mini borde" type="button" onclick="elegir(null)">🎨 Fondo</button>
+  <button class="btn mini borde" type="button" onclick="deshacer()">↶ Deshacer</button>
+  <button class="btn mini borde" type="button" onclick="verReal()">👁️ Real</button>
+</div>
+<div id="zona"><div id="esc" class="editando">
+  <div id="bgColor"></div><div id="bgImg"></div><div id="bgVelo"></div>
+  <div id="seguras"><div style="top:0;height:13%">zona tapada por Instagram</div><div style="bottom:0;height:18%">zona tapada por Instagram</div></div>
+  <div class="guia" id="guiaV"></div><div class="guia" id="guiaH"></div>
+</div></div>
+<div class="capas" id="capas"></div>
+<img id="real" alt="">
+
+<div class="carta" id="panel" style="margin-top:10px"></div>
+
+<div class="fija"><div>
+  <button class="btn grande" onclick="guardar()" style="flex:2">💾 Guardar</button>
+  <button class="btn" onclick="guardar(true)">▶ Usar</button>
+</div></div>
+
+<script>
+let T = {{ t|tojson }};
+const FUENTES = {{ fuentes|tojson }};
+const URLP = '/p/{{ pr.id }}/t/{{ t.id }}';
+const ES_STORIES = {{ 'true' if t.formato == 'stories' else 'false' }};
+</script>
+<script>{% raw %}
+const $ = id => document.getElementById(id);
+const esc = $('esc');
+const DIAS = ['lunes','martes','miércoles','jueves','viernes','sábado','domingo'];
+const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+let sel = null, pestana = 'texto', sucio = false, verSeguras = ES_STORIES;
+const lim = (v, a, b) => Math.min(b, Math.max(a, v));
+const r1 = v => Math.round(v * 10) / 10;
+function rgba(hex, a){ const n = parseInt((hex || '#000000').slice(1), 16); return `rgba(${n>>16&255},${n>>8&255},${n&255},${a})`; }
+function nid(){ return Math.random().toString(16).slice(2, 8); }
+
+/* ---------- fuentes ---------- */
+FUENTES.forEach(f => f.variantes.forEach(v => {
+  new FontFace('FX_' + f.id, `url(/fuente/${f.id}/${v})`, {weight: v.includes('b') ? '700' : '400', style: v.includes('i') ? 'italic' : 'normal'})
+    .load().then(x => { document.fonts.add(x); pedirDibujo(); }).catch(() => {});
+}));
+let _pd = null; function pedirDibujo(){ clearTimeout(_pd); _pd = setTimeout(dibujar, 60); }
+
+/* ---------- textos ---------- */
+function proximoSabado(){ const d = new Date(); const dw = (d.getDay() + 6) % 7; d.setDate(d.getDate() + (((5 - dw) + 7) % 7 || 7));
+  return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
+function fechaBonita(t, estilo){ const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((t||'').trim()); if(!m) return (t||'').trim();
+  const d = new Date(+m[1], +m[2]-1, +m[3]); const dia = DIAS[(d.getDay()+6)%7], mes = MESES[d.getMonth()];
+  if(estilo === 'corto') return dia.slice(0,3)[0].toUpperCase() + dia.slice(1,3) + ' ' + d.getDate() + ' ' + mes.slice(0,3);
+  if(estilo === 'numerico') return String(d.getDate()).padStart(2,'0') + '/' + String(d.getMonth()+1).padStart(2,'0') + '/' + d.getFullYear();
+  return dia[0].toUpperCase() + dia.slice(1) + ' ' + d.getDate() + ' de ' + mes; }
+function horaBonita(t){ t = (t||'').trim(); return /^\d{1,2}:\d{2}$/.test(t) ? t + ' h' : t; }
+function textoCaja(c){
+  let t = c.campo === 'fijo' ? c.texto : (c.texto || ({fecha: proximoSabado(), hora: '21:00'})[c.campo] || c.nombre);
+  if(c.campo === 'fecha') t = fechaBonita(t, c.fmt_fecha); else if(c.campo === 'hora') t = horaBonita(t);
+  t = (t || '').replace(/\r/g, '').trim(); return c.mayus ? t.toUpperCase() : t;
+}
+
+/* ---------- historial (deshacer) ---------- */
+const hist = []; let ultimo = JSON.stringify(T), tHist = 0;
+function antes(){ const ahora = Date.now(); if(ahora - tHist > 700){ if(hist[hist.length-1] !== ultimo) hist.push(ultimo); if(hist.length > 60) hist.shift(); } tHist = ahora; }
+function despues(){ ultimo = JSON.stringify(T); sucio = true; }
+function deshacer(){ if(!hist.length){ avisar('Nada que deshacer'); return; }
+  T = JSON.parse(hist.pop()); ultimo = JSON.stringify(T); sucio = true;
+  if(sel && !T.cajas.find(c => c.id === sel)) sel = null; $('nombre').value = T.nombre; dibujar(); pintarPanel(); }
+
+/* ---------- escenario ---------- */
+function medir(){
+  const maxW = $('zona').clientWidth, maxH = window.innerHeight * 0.55;
+  let w = maxW, h = w * T.alto / T.ancho; if(h > maxH){ h = maxH; w = h * T.ancho / T.alto; }
+  esc.style.width = Math.round(w) + 'px'; esc.style.height = Math.round(h) + 'px';
+}
+function dibujar(){
+  medir();
+  const Ws = esc.clientWidth, Hs = esc.clientHeight, bs = Math.min(Ws, Hs);
+  const fo = T.fondo;
+  $('bgColor').style.background = rgba(fo.color, fo.opacidad / 100);
+  $('bgImg').style.backgroundImage = fo.imagen ? `url(/recurso/${fo.imagen})` : '';
+  $('bgImg').style.filter = fo.imagen && fo.desenfoque > 0 ? `blur(${bs * fo.desenfoque / 200}px)` : '';
+  $('bgVelo').style.opacity = fo.imagen ? fo.oscurecer / 100 : 0;
+  $('seguras').style.display = verSeguras ? 'block' : 'none';
+  esc.querySelectorAll('.el').forEach(e => e.remove());
+  T.cajas.forEach(c => {
+    const d = document.createElement('div'); d.className = 'el' + (c.id === sel ? ' sel' : ''); d.dataset.id = c.id; d.dataset.n = c.nombre;
+    d.style.left = c.x + '%'; d.style.top = c.y + '%'; d.style.width = c.w + '%'; d.style.height = c.h + '%';
+    d.style.padding = (c.margen * bs / 100) + 'px';
+    d.style.borderRadius = (c.radio * bs / 100) + 'px';
+    d.style.background = c.relleno_op > 0 ? rgba(c.relleno_color, c.relleno_op / 100) : 'transparent';
+    d.style.opacity = c.opacidad / 100;
+    d.style.filter = c.sombra ? `drop-shadow(${c.sombra_x*bs/100}px ${c.sombra_y*bs/100}px ${c.sombra_blur*bs/100}px ${rgba(c.sombra_color, c.sombra_op/100)})` : 'none';
+    d.style.justifyContent = {arriba: 'flex-start', medio: 'center', abajo: 'flex-end'}[c.alin_v];
+    esc.appendChild(d);
+    if(c.tipo === 'imagen'){
+      if(c.imagen){ d.style.overflow = 'hidden'; const im = new Image(); im.src = '/recurso/' + c.imagen; im.draggable = false;
+        im.style.objectFit = c.ajuste === 'cubrir' ? 'cover' : 'contain';
+        im.style.objectPosition = `${{izquierda:'left',centro:'center',derecha:'right'}[c.alin_h]} ${{arriba:'top',medio:'center',abajo:'bottom'}[c.alin_v]}`;
+        d.appendChild(im); }
+      else d.classList.add('vacia');
+    } else {
+      const tx = document.createElement('div'); tx.className = 'tx'; tx.textContent = textoCaja(c);
+      if(!tx.textContent) d.classList.add('vacia');
+      tx.style.fontFamily = `'FX_${c.fuente}', Arial, sans-serif`;
+      tx.style.fontWeight = c.negrita ? '700' : '400'; tx.style.fontStyle = c.cursiva ? 'italic' : 'normal';
+      tx.style.lineHeight = c.interlineado; tx.style.letterSpacing = c.espaciado + 'em'; tx.style.wordSpacing = (c.palabras || 0) + 'em';
+      tx.style.color = c.color; tx.style.textAlign = {izquierda: 'left', centro: 'center', derecha: 'right'}[c.alin_h];
+      d.appendChild(tx);
+      const iw = d.clientWidth - 2 * (c.margen * bs / 100), ih = d.clientHeight - 2 * (c.margen * bs / 100);
+      const ponerTam = s => { tx.style.fontSize = s + 'px'; tx.style.webkitTextStroke = c.borde > 0 ? `${2 * s * c.borde / 100}px ${c.borde_color}` : '0'; };
+      const escala = Ws / T.ancho;   // px de pantalla por px reales
+      if(c.auto){
+        let lo = 4, hi = Math.max(4, Math.round(Math.min(T.ancho, T.alto) * c.tam / 100)), mejor = 4;
+        while(lo <= hi){ const mid = (lo + hi) >> 1; ponerTam(mid * escala);
+          if(tx.scrollHeight <= ih + 1 && tx.scrollWidth <= iw + 1){ mejor = mid; lo = mid + 1; } else hi = mid - 1; }
+        ponerTam(mejor * escala);
+      } else ponerTam(Math.max(4, Math.round(Math.min(T.ancho, T.alto) * c.tam / 100)) * escala);
+    }
+    const asa = document.createElement('span'); asa.className = 'asa'; d.appendChild(asa);
+    arrastrable(d, c);
+  });
+  pintarCapas();
+}
+
+function arrastrable(d, c){
+  d.addEventListener('pointerdown', ev => {
+    ev.preventDefault(); ev.stopPropagation();
+    if(sel !== c.id) elegir(c.id, false);
+    antes();
+    const Ws = esc.clientWidth, Hs = esc.clientHeight;
+    const redim = ev.target.classList.contains('asa');
+    const sx = ev.clientX, sy = ev.clientY, x0 = c.x, y0 = c.y, w0 = c.w, h0 = c.h;
+    d.setPointerCapture(ev.pointerId);
+    const mover = e => {
+      const dx = (e.clientX - sx) / Ws * 100, dy = (e.clientY - sy) / Hs * 100;
+      let gv = null, gh = null;
+      if(redim){
+        c.w = r1(lim(w0 + dx, 1, 200)); c.h = r1(lim(h0 + dy, 1, 200));
+        d.style.width = c.w + '%'; d.style.height = c.h + '%';
+      } else {
+        let nx = x0 + dx, ny = y0 + dy; const u = 1.2;
+        for(const [pos, val] of [[nx, 0], [nx + c.w/2, 50], [nx + c.w, 100]]) if(Math.abs(pos - val) < u){ nx += val - pos; gv = val; break; }
+        for(const [pos, val] of [[ny, 0], [ny + c.h/2, 50], [ny + c.h, 100]]) if(Math.abs(pos - val) < u){ ny += val - pos; gh = val; break; }
+        c.x = r1(lim(nx, -100, 100)); c.y = r1(lim(ny, -100, 100));
+        d.style.left = c.x + '%'; d.style.top = c.y + '%';
+      }
+      $('guiaV').style.display = gv === null ? 'none' : 'block'; $('guiaV').style.left = gv + '%';
+      $('guiaH').style.display = gh === null ? 'none' : 'block'; $('guiaH').style.top = gh + '%';
+    };
+    const fin = () => {
+      d.removeEventListener('pointermove', mover); d.removeEventListener('pointerup', fin); d.removeEventListener('pointercancel', fin);
+      $('guiaV').style.display = $('guiaH').style.display = 'none'; despues(); dibujar(); pintarPanel();
+    };
+    d.addEventListener('pointermove', mover); d.addEventListener('pointerup', fin); d.addEventListener('pointercancel', fin);
+  });
+}
+esc.addEventListener('pointerdown', ev => { if(!ev.target.closest('.el')) elegir(null); });
+
+function elegir(id, redibujar = true){
+  sel = id; esc.querySelectorAll('.el').forEach(e => e.classList.toggle('sel', e.dataset.id === id));
+  if(id){ const c = T.cajas.find(x => x.id === id); if(c && c.tipo === 'imagen' && pestana === 'texto') pestana = 'imagen'; if(c && c.tipo === 'texto' && pestana === 'imagen') pestana = 'texto'; }
+  pintarCapas(); pintarPanel(); if(redibujar) dibujar();
+}
+function pintarCapas(){
+  const l = $('capas'); l.innerHTML = '';
+  [...T.cajas].reverse().forEach(c => { const b = document.createElement('button'); b.type = 'button';
+    b.textContent = (c.tipo === 'imagen' ? '🖼️ ' : (c.campo === 'fijo' ? '🔤 ' : '✏️ ')) + (c.nombre || 'Caja');
+    b.className = c.id === sel ? 'on' : ''; b.onclick = () => elegir(c.id); l.appendChild(b); });
+}
+
+/* ---------- panel ---------- */
+const opFuentes = () => FUENTES.map(f => [f.id, f.nombre]);
+function campoHTML(d){
+  const lab = d.l ? `<label>${d.l}${d.t === 'range' ? `: <b data-o="${d.k}"></b>${d.u || ''}` : ''}</label>` : '';
+  switch(d.t){
+    case 'range': return lab + `<input type="range" data-k="${d.k}" min="${d.min}" max="${d.max}" step="${d.step || 1}">`;
+    case 'color': return lab + `<input type="color" data-k="${d.k}">`;
+    case 'num':   return lab + `<input type="number" data-k="${d.k}" step="${d.step || 0.1}">`;
+    case 'text':  return lab + `<input type="text" data-k="${d.k}" placeholder="${d.ph || ''}">`;
+    case 'area':  return lab + `<textarea data-k="${d.k}" rows="2" placeholder="${d.ph || ''}"></textarea>`;
+    case 'check': return `<label class="check"><input type="checkbox" data-k="${d.k}"> ${d.l2}</label>`;
+    case 'select':return lab + `<select data-k="${d.k}">${d.o.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select>`;
+  }
+}
+const fila = (...h) => `<div class="fila">${h.map(x => `<div>${x}</div>`).join('')}</div>`;
+function segHTML(k, ops){ return `<div class="seg" data-seg="${k}">${ops.map(([v, n]) => `<button type="button" data-v="${v}">${n}</button>`).join('')}</div>`; }
+
+function enlazar(pn, obj, reconstruir = []){
+  pn.querySelectorAll('[data-k]').forEach(inp => {
+    const k = inp.dataset.k;
+    if(inp.type === 'checkbox') inp.checked = !!obj[k]; else inp.value = obj[k] ?? '';
+    const out = pn.querySelector(`[data-o="${k}"]`); if(out) out.textContent = obj[k];
+    const ev = (inp.type === 'checkbox' || inp.tagName === 'SELECT') ? 'change' : 'input';
+    inp.addEventListener(ev, () => {
+      antes();
+      obj[k] = inp.type === 'checkbox' ? inp.checked : (inp.type === 'range' || inp.type === 'number') ? (parseFloat(inp.value) || 0) : inp.value;
+      if(out) out.textContent = obj[k];
+      despues();
+      if(reconstruir.includes(k)) pintarPanel();
+      if(k === 'nombre') pintarCapas();
+      pedirDibujo();
+    });
+  });
+  pn.querySelectorAll('[data-seg]').forEach(s => {
+    const k = s.dataset.seg;
+    s.querySelectorAll('button').forEach(b => { b.classList.toggle('on', String(obj[k]) === b.dataset.v);
+      b.onclick = () => { antes(); obj[k] = b.dataset.v; despues(); pintarPanel(); dibujar(); }; });
+  });
+}
+
+function pintarPanel(){
+  const pn = $('panel');
+  const c = T.cajas.find(x => x.id === sel);
+  if(!c) return panelFondo(pn);
+  const img = c.tipo === 'imagen';
+  const tabs = img ? [['imagen', 'Imagen'], ['estilo', 'Estilo'], ['posicion', 'Posición']]
+                   : [['texto', 'Texto'], ['estilo', 'Estilo'], ['posicion', 'Posición']];
+  if(!tabs.find(t => t[0] === pestana)) pestana = tabs[0][0];
+  let h = `<div class="pestanas">${tabs.map(([k, n]) => `<button type="button" data-tab="${k}" class="${pestana === k ? 'on' : ''}">${n}</button>`).join('')}</div>`;
+
+  if(pestana === 'texto'){
+    h += campoHTML({k: 'campo', l: '¿Qué es esta caja?', t: 'select', o: [['fijo', '🔤 Texto fijo (siempre igual)'], ['texto', '✏️ Campo a rellenar al usar'], ['fecha', '📅 Fecha a rellenar'], ['hora', '🕘 Hora a rellenar']]});
+    if(c.campo !== 'fijo') h += campoHTML({k: 'nombre', l: 'Nombre del campo (así aparece al rellenar)', t: 'text'});
+    if(c.campo === 'fecha'){
+      h += campoHTML({k: 'fmt_fecha', l: 'Cómo se escribe la fecha', t: 'select', o: [['largo', 'Sábado 12 de diciembre'], ['corto', 'Sáb 12 dic'], ['numerico', '12/12/2026']]});
+      h += campoHTML({k: 'texto', l: 'Fecha de ejemplo (AAAA-MM-DD, opcional)', t: 'text', ph: '2026-12-12'});
+    } else if(c.campo === 'hora'){
+      h += campoHTML({k: 'texto', l: 'Hora de ejemplo (opcional)', t: 'text', ph: '21:00'});
+    } else h += campoHTML({k: 'texto', l: c.campo === 'fijo' ? 'Texto' : 'Texto de ejemplo / por defecto', t: 'area'});
+    h += campoHTML({k: 'fuente', l: 'Fuente', t: 'select', o: opFuentes()});
+    h += `<div class="estilos"><button type="button" data-tg="negrita" style="font-weight:800">B</button><button type="button" data-tg="cursiva" style="font-style:italic;font-family:serif">I</button><button type="button" data-tg="mayus">AA</button></div>`;
+    h += campoHTML({k: 'tam', l: c.auto ? 'Tamaño máximo' : 'Tamaño', t: 'range', min: 0.5, max: 40, step: 0.25});
+    h += campoHTML({k: 'auto', t: 'check', l2: 'Ajustar el texto a la caja (crece o encoge según lo largo que sea)'});
+    h += fila(campoHTML({k: 'color', l: 'Color', t: 'color'}), campoHTML({k: 'opacidad', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'}));
+    h += `<label>Alineación del texto</label>` + segHTML('alin_h', [['izquierda', '⬅'], ['centro', '↔'], ['derecha', '➡']]) +
+         `<div style="height:6px"></div>` + segHTML('alin_v', [['arriba', '⬆ Arriba'], ['medio', '↕ Medio'], ['abajo', '⬇ Abajo']]);
+  }
+  if(pestana === 'imagen'){
+    h += campoHTML({k: 'nombre', l: 'Nombre', t: 'text'});
+    h += `<label>Imagen (PNG transparente es lo ideal para logos)</label><input type="file" accept="image/*" id="subirImg">`;
+    h += `<label>Ajuste</label>` + segHTML('ajuste', [['contener', 'Entera'], ['cubrir', 'Rellenar caja']]);
+    h += `<label>Colocación dentro de la caja</label>` + segHTML('alin_h', [['izquierda', '⬅'], ['centro', '↔'], ['derecha', '➡']]) +
+         `<div style="height:6px"></div>` + segHTML('alin_v', [['arriba', '⬆'], ['medio', '↕'], ['abajo', '⬇']]);
+    h += campoHTML({k: 'opacidad', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'});
+  }
+  if(pestana === 'estilo'){
+    if(!img){
+      h += `<div class="bloque" style="border:0;margin:0"><b>Espaciado</b>` +
+        campoHTML({k: 'interlineado', l: 'Interlineado', t: 'range', min: 0.6, max: 2.5, step: 0.05}) +
+        campoHTML({k: 'espaciado', l: 'Espacio entre letras', t: 'range', min: -0.1, max: 0.6, step: 0.01, u: ' em'}) +
+        campoHTML({k: 'palabras', l: 'Espacio entre palabras', t: 'range', min: -0.4, max: 1.5, step: 0.02, u: ' em'}) + `</div>`;
+      h += `<div class="bloque"><b>Borde del texto</b>` + fila(campoHTML({k: 'borde', l: 'Grosor', t: 'range', min: 0, max: 25, step: 0.5}), campoHTML({k: 'borde_color', l: 'Color', t: 'color'})) + `</div>`;
+    }
+    h += `<div class="bloque"><b>Sombra</b>` + campoHTML({k: 'sombra', t: 'check', l2: 'Con sombra'});
+    if(c.sombra) h += fila(campoHTML({k: 'sombra_color', l: 'Color', t: 'color'}), campoHTML({k: 'sombra_op', l: 'Intensidad', t: 'range', min: 0, max: 100, u: '%'})) +
+      fila(campoHTML({k: 'sombra_x', l: 'Desplaz. X', t: 'range', min: -3, max: 3, step: 0.1}), campoHTML({k: 'sombra_y', l: 'Desplaz. Y', t: 'range', min: -3, max: 3, step: 0.1})) +
+      campoHTML({k: 'sombra_blur', l: 'Difuminado', t: 'range', min: 0, max: 5, step: 0.1});
+    h += `</div><div class="bloque"><b>Fondo de la caja</b>` +
+      fila(campoHTML({k: 'relleno_color', l: 'Color', t: 'color'}), campoHTML({k: 'relleno_op', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'})) +
+      fila(campoHTML({k: 'radio', l: 'Esquinas redondas', t: 'range', min: 0, max: 15, step: 0.25}), campoHTML({k: 'margen', l: 'Margen interior', t: 'range', min: 0, max: 10, step: 0.25})) + `</div>`;
+  }
+  if(pestana === 'posicion'){
+    h += `<label>Colocar la caja en el lienzo</label><div class="pos9">${[0,1,2].map(r => [0,1,2].map(col => `<button type="button" data-p="${col},${r}">${['↖','↑','↗','←','•','→','↙','↓','↘'][r*3+col]}</button>`).join('')).join('')}</div>`;
+    h += `<p class="nota">Deja un margen del 5% con el borde.</p>`;
+    h += fila(campoHTML({k: 'x', l: 'X (%)', t: 'num'}), campoHTML({k: 'y', l: 'Y (%)', t: 'num'}));
+    h += fila(campoHTML({k: 'w', l: 'Ancho (%)', t: 'num'}), campoHTML({k: 'h', l: 'Alto (%)', t: 'num'}));
+    h += `<label>Capas</label><div class="acciones" style="margin-top:0">
+      <button class="btn mini borde" type="button" data-capa="frente">⤒ Al frente</button><button class="btn mini borde" type="button" data-capa="subir">↑ Subir</button>
+      <button class="btn mini borde" type="button" data-capa="bajar">↓ Bajar</button><button class="btn mini borde" type="button" data-capa="fondo">⤓ Al fondo</button></div>`;
+  }
+  h += `<div class="acciones" style="border-top:1px solid var(--linea);padding-top:10px;margin-top:14px">
+    <button class="btn mini borde" type="button" id="bDup">⧉ Duplicar</button>
+    <button class="btn mini borde" type="button" id="bBorrar" style="color:var(--mal)">🗑 Borrar caja</button></div>`;
+  pn.innerHTML = h;
+
+  enlazar(pn, c, ['campo', 'auto', 'sombra']);
+  pn.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { pestana = b.dataset.tab; pintarPanel(); });
+  pn.querySelectorAll('[data-tg]').forEach(b => { const k = b.dataset.tg; b.classList.toggle('on', !!c[k]);
+    b.onclick = () => { antes(); c[k] = !c[k]; despues(); pintarPanel(); dibujar(); }; });
+  pn.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { antes(); const [i, j] = b.dataset.p.split(',').map(Number);
+    c.x = r1([5, 50 - c.w/2, 95 - c.w][i]); c.y = r1([5, 50 - c.h/2, 95 - c.h][j]); despues(); dibujar(); pintarPanel(); });
+  pn.querySelectorAll('[data-capa]').forEach(b => b.onclick = () => { antes(); const i = T.cajas.indexOf(c); T.cajas.splice(i, 1);
+    const n = {frente: T.cajas.length, fondo: 0, subir: Math.min(T.cajas.length, i + 1), bajar: Math.max(0, i - 1)}[b.dataset.capa];
+    T.cajas.splice(n, 0, c); despues(); dibujar(); });
+  const si = $('subirImg'); if(si) si.onchange = async () => { const r = await subir(si.files[0]); if(r){ antes(); c.imagen = r; despues(); dibujar(); } };
+  $('bDup').onclick = () => { antes(); const n = JSON.parse(JSON.stringify(c)); n.id = nid(); n.y = r1(n.y + 3); n.x = r1(n.x + 3);
+    T.cajas.push(n); despues(); elegir(n.id); };
+  $('bBorrar').onclick = () => { if(!confirm('¿Borrar esta caja?')) return; antes(); T.cajas = T.cajas.filter(x => x.id !== c.id); despues(); elegir(null); };
+}
+
+function panelFondo(pn){
+  const fo = T.fondo;
+  let h = `<b style="font-size:16px">🎨 Fondo del lienzo</b><p class="nota">Toca una caja para editarla, o usa ＋ Texto / ＋ Imagen.</p>`;
+  h += fila(campoHTML({k: 'color', l: 'Color de fondo', t: 'color'}), campoHTML({k: 'opacidad', l: 'Opacidad del color', t: 'range', min: 0, max: 100, u: '%'}));
+  h += `<p class="nota">Opacidad por debajo de 100% = fondo transparente (útil para ponerlo encima de un vídeo).</p>`;
+  h += `<label>Foto de fondo</label><input type="file" accept="image/*" id="subirFondo">`;
+  if(fo.imagen) h += `<div class="acciones"><span class="chip">Foto puesta</span><button class="btn mini borde" type="button" id="quitarFondo">Quitar foto</button></div>` +
+    campoHTML({k: 'oscurecer', l: 'Oscurecer foto', t: 'range', min: 0, max: 95, u: '%'}) + campoHTML({k: 'desenfoque', l: 'Desenfocar foto', t: 'range', min: 0, max: 20, step: 0.5});
+  h += `<label class="check"><input type="checkbox" id="chkSeguras"> Mostrar zonas que tapa Instagram (Stories)</label>`;
+  pn.innerHTML = h;
+  enlazar(pn, fo);
+  $('chkSeguras').checked = verSeguras; $('chkSeguras').onchange = e => { verSeguras = e.target.checked; dibujar(); };
+  $('subirFondo').onchange = async e => { const r = await subir(e.target.files[0]); if(r){ antes(); fo.imagen = r; despues(); dibujar(); pintarPanel(); } };
+  const q = $('quitarFondo'); if(q) q.onclick = () => { antes(); fo.imagen = ''; despues(); dibujar(); pintarPanel(); };
+}
+
+function anadir(tipo){
+  antes();
+  const c = {id: nid(), tipo, nombre: tipo === 'imagen' ? 'Imagen' : 'Texto', campo: 'fijo', texto: tipo === 'texto' ? 'Texto nuevo' : '', fmt_fecha: 'largo',
+    imagen: '', ajuste: 'contener', x: 20, y: 40, w: 60, h: tipo === 'imagen' ? 15 : 10, fuente: FUENTES[0] ? FUENTES[0].id : 'arial', tam: 7, auto: true,
+    interlineado: 1.15, espaciado: 0, palabras: 0, negrita: true, cursiva: false, mayus: false, alin_h: 'centro', alin_v: 'medio', color: '#FFFFFF',
+    borde: 0, borde_color: '#000000', sombra: false, sombra_color: '#000000', sombra_op: 70, sombra_x: 0.4, sombra_y: 0.4, sombra_blur: 0.8,
+    relleno_color: '#000000', relleno_op: 0, radio: 0, margen: 0, opacidad: 100};
+  T.cajas.push(c); despues(); pestana = tipo === 'imagen' ? 'imagen' : 'texto'; elegir(c.id);
+  $('panel').scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+
+async function subir(archivo){
+  if(!archivo) return null;
+  avisar('Subiendo…');
+  const fd = new FormData(); fd.append('archivo', archivo);
+  const r = await fetch('/api/subir', {method: 'POST', body: fd}); const j = await r.json().catch(() => ({}));
+  if(!r.ok){ alert(j.error || 'No se pudo subir'); return null; }
+  avisar('✅ Imagen subida'); return j.archivo;
+}
+async function guardar(ir){
+  T.nombre = $('nombre').value || 'Pieza';
+  const r = await fetch(URLP + '/guardar', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(T)});
+  if(!r.ok){ alert('No se pudo guardar'); return; }
+  sucio = false; avisar('✅ Guardado');
+  if(ir === true) location.href = URLP + '/usar';
+}
+async function verReal(){
+  avisar('Generando…');
+  const r = await fetch(URLP + '/previa', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(T)});
+  const img = $('real'); img.src = URL.createObjectURL(await r.blob()); img.style.display = 'block';
+  img.scrollIntoView({behavior: 'smooth', block: 'center'});
+}
+$('nombre').value = T.nombre;
+$('nombre').oninput = () => { T.nombre = $('nombre').value; sucio = true; };
+window.addEventListener('resize', pedirDibujo);
+window.addEventListener('beforeunload', e => { if(sucio){ e.preventDefault(); e.returnValue = ''; } });
+dibujar(); pintarPanel();
+{% endraw %}</script>
+"""
+
+HTML_AJUSTES = r"""
+<h1>Ajustes</h1>
+{% if mensaje %}<div class="carta" style="background:var(--acento2);border-color:var(--acento)"><b>{{ mensaje }}</b></div>{% endif %}
+
+<h2>Copia en Google Drive</h2>
+<form class="carta" method="post" action="/ajustes/guardar">
+  <label class="check" style="margin-top:0"><input type="checkbox" name="drive_activo" {{ 'checked' if a.drive_activo }}>
+    Guardar una copia de todo lo que genero en Google Drive</label>
+  <p class="nota">Necesita <b>Google Drive para ordenador</b> instalado en el servidor. Se guarda en
+    <b>Mi unidad › Cartel Express › (nombre del proyecto)</b>.</p>
+  {% if detectada %}<p class="nota">✅ Drive encontrado en: <b>{{ detectada }}</b></p>
+  {% else %}<p class="nota" style="color:var(--mal)">⚠️ No encuentro Google Drive en este ordenador.</p>{% endif %}
+  <label>Carpeta de Drive (déjalo vacío para buscarla sola)</label>
+  <input type="text" name="carpeta_drive" value="{{ a.carpeta_drive }}" placeholder="Ej.: G:\Mi unidad">
+  <input type="hidden" name="token_github" value="••••">
+  <p class="nota">Ahora mismo se guarda en: <b>{{ destino or 'ningún sitio (desactivado o sin Drive)' }}</b></p>
+  <div class="acciones"><button class="btn">Guardar</button>
+    <button class="btn borde" formaction="/ajustes/probar_drive">Probar</button></div>
+</form>
+
+<h2>Versión y actualizaciones</h2>
+<div class="carta">
+  <p style="margin:0">Versión instalada: <b>{{ version }}</b></p>
+  {% if act.disponible %}<p style="margin:8px 0 0">🆕 Hay una versión nueva: <b>{{ act.disponible }}</b></p>{% endif %}
+  <p class="nota">Las actualizaciones se descargan de GitHub ({{ repo }}). Tus proyectos, fuentes y ajustes no se tocan.</p>
+  <div class="acciones">
+    <form method="post" action="/ajustes/comprobar" style="margin:0"><button class="btn borde">🔄 Buscar actualización</button></form>
+    {% if act.disponible %}
+    <form method="post" action="/ajustes/actualizar" style="margin:0" onsubmit="return confirm('¿Actualizar ahora? La app se reiniciará unos segundos.')">
+      <button class="btn">⬇️ Actualizar ahora</button></form>{% endif %}
+  </div>
+  {% if anterior %}
+  <form method="post" action="/ajustes/volver" style="margin-top:14px" onsubmit="return confirm('¿Volver a la versión anterior?')">
+    <button class="btn mini borde">↩ Volver a la versión anterior</button>
+    <span class="nota">por si la nueva da algún problema</span></form>{% endif %}
+  <form method="post" action="/ajustes/reiniciar" style="margin-top:10px"><button class="btn mini borde">↻ Reiniciar la app</button></form>
+</div>
+
+<details class="carta"><summary class="nota" style="cursor:pointer">Avanzado: repositorio privado</summary>
+  <form method="post" action="/ajustes/guardar">
+    <input type="hidden" name="carpeta_drive" value="{{ a.carpeta_drive }}">
+    {% if a.drive_activo %}<input type="hidden" name="drive_activo" value="1">{% endif %}
+    <label>Token de GitHub (solo si el repositorio es privado)</label>
+    <input type="text" name="token_github" value="{{ '••••' if a.token_github else '' }}" placeholder="github_pat_…">
+    <button class="btn mini" style="margin-top:10px">Guardar token</button>
+  </form>
+</details>
+"""
+
+
+HTML_REINICIANDO = r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cartel Express</title></head>
+<body style="font:17px system-ui;background:#F4F1EC;color:#1C1B1A;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center">
+<div><div style="font-size:40px">⏳</div><p><b>{{ texto }}</b></p><p id="e" style="color:#77726B">Espera unos segundos…</p></div>
+<script>
+let n = 0;
+async function mirar(){ n++;
+  try{ const r = await fetch('/api/version', {cache: 'no-store'}); if(r.ok){ const j = await r.json();
+    document.getElementById('e').textContent = 'Listo: versión ' + j.version; setTimeout(() => location.href = '/ajustes', 900); return; } }catch(e){}
+  if(n > 60){ document.getElementById('e').textContent = 'Tarda más de la cuenta. Arranca la app en el servidor.'; return; }
+  setTimeout(mirar, 1500); }
+setTimeout(mirar, 4000);
+</script></body></html>"""
+
+
+# ============================================================
+#  ARRANQUE
+# ============================================================
+if __name__ == "__main__":
+    if not shutil.which(FFMPEG) and not Path(FFMPEG).exists():
+        print("\n⚠️  No encuentro FFmpeg (necesario para los vídeos). Instálalo con:  winget install Gyan.FFmpeg\n")
+    threading.Thread(target=trabajador, daemon=True).start()
+    threading.Thread(target=limpiar_antiguos, daemon=True).start()
+    threading.Thread(target=vigilar_actualizaciones, daemon=True).start()
+    (BASE / "cartel_express.nuevo.py").unlink(missing_ok=True)
+    print(f"\n  CARTEL EXPRESS {VERSION} en marcha")
+    print(f"  En este ordenador:   http://localhost:{PUERTO}")
+    print(f"  Desde el móvil:      http://IP-DE-TAILSCALE:{PUERTO}")
+    drive = carpeta_drive()
+    print(f"  Copia en Drive:      {drive or 'no (sin Google Drive o desactivada)'}\n")
+    for intento in range(40):          # tras una actualización, espera a que se libere el puerto
+        try:
+            try:
+                from waitress import serve
+                serve(app, host="0.0.0.0", port=PUERTO, threads=8,
+                      max_request_body_size=app.config["MAX_CONTENT_LENGTH"])
+            except ImportError:
+                app.run(host="0.0.0.0", port=PUERTO, threaded=True)
+            break
+        except OSError:
+            print("  Puerto ocupado, reintentando…")
+            time.sleep(1)

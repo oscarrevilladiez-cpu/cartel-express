@@ -1,0 +1,8 @@
+cartel_datos/
+cierre_datos/
+__pycache__/
+*.anterior.py
+*.nuevo.py
+*.tmp.py
+ffmpeg.exe
+ffprobe.exe

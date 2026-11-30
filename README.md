@@ -1,0 +1,24 @@
+# Cartel Express
+
+Cartelería por proyectos y cierres de vídeos promocionales, manejable desde el móvil.
+
+- **Proyectos → piezas** en 16:9, 9:16, Stories, Feed 4:5, Feed 1:1, A4 o tamaño personalizado.
+- **Editor táctil**: cajas de texto e imagen, fondo de color o foto, fuentes propias, ajuste automático del texto, borde, sombra, interlineado, espacio entre letras y palabras…
+- **Usar una pieza**: exportar PNG/JPG o añadirla a un vídeo (encima del final con el audio intacto, o añadida al final).
+- **Copia automática en Google Drive** (Mi unidad › Cartel Express › proyecto) si Google Drive para ordenador está instalado.
+- **Actualización desde la propia app** (⚙️ Ajustes → Buscar actualización).
+
+## Instalar (Windows)
+
+1. Instalar Python desde python.org marcando **"Add python.exe to PATH"**.
+2. Instalar FFmpeg: `winget install Gyan.FFmpeg`
+3. Descargar este repositorio (botón verde **Code → Download ZIP**) y descomprimirlo.
+4. Doble clic en **Arrancar Cartel Express.bat**.
+5. Abrir en el navegador `http://localhost:5080` (o desde el móvil con Tailscale: `http://IP-DEL-SERVIDOR:5080`).
+
+Archivos útiles:
+- `Arrancar escondido.vbs` — arranca sin ventana (ideal para el inicio de Windows).
+- `Parar Cartel Express.bat` — la detiene.
+- `Abrir puerto (como administrador).bat` — abre el puerto 5080 en el firewall.
+
+Los datos (proyectos, fuentes, imágenes subidas) se guardan en la carpeta `cartel_datos`, que no forma parte del repositorio.
