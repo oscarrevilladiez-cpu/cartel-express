@@ -20,8 +20,9 @@ Cartelería por proyectos y cierres de vídeos promocionales, manejable desde el
 
 Chrome solo permite instalar apps desde direcciones seguras (`https://`). Con Tailscale:
 1. En el panel de Tailscale (login.tailscale.com/admin/dns) activar **MagicDNS** y **HTTPS Certificates**.
-2. En el servidor, en una ventana de comandos como administrador: `tailscale serve --bg 5080`
-3. Abrir en el móvil `https://NOMBRE-DEL-SERVIDOR.TU-RED.ts.net` → menú de Chrome → **Instalar aplicación**.
+2. En el servidor, en una ventana de comandos como administrador: `tailscale serve --bg --https=8443 5080`
+   (el puerto 8443 evita pisar otras apps que ya usen la dirección principal, como BEA).
+3. Abrir en el móvil `https://NOMBRE-DEL-SERVIDOR.TU-RED.ts.net:8443` → menú de Chrome → **Instalar aplicación**.
 
 Archivos útiles:
 - `Arrancar escondido.vbs` — arranca sin ventana (ideal para el inicio de Windows).
