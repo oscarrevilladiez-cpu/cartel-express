@@ -16,6 +16,13 @@ Cartelería por proyectos y cierres de vídeos promocionales, manejable desde el
 4. Doble clic en **Arrancar Cartel Express.bat**.
 5. Abrir en el navegador `http://localhost:5080` (o desde el móvil con Tailscale: `http://IP-DEL-SERVIDOR:5080`).
 
+## Instalarla como app en el móvil
+
+Chrome solo permite instalar apps desde direcciones seguras (`https://`). Con Tailscale:
+1. En el panel de Tailscale (login.tailscale.com/admin/dns) activar **MagicDNS** y **HTTPS Certificates**.
+2. En el servidor, en una ventana de comandos como administrador: `tailscale serve --bg 5080`
+3. Abrir en el móvil `https://NOMBRE-DEL-SERVIDOR.TU-RED.ts.net` → menú de Chrome → **Instalar aplicación**.
+
 Archivos útiles:
 - `Arrancar escondido.vbs` — arranca sin ventana (ideal para el inicio de Windows).
 - `Parar Cartel Express.bat` — la detiene.

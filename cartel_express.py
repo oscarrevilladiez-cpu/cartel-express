@@ -37,7 +37,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.2.0"
+VERSION = "3.3.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -1183,6 +1183,76 @@ def borrar(nombre):
     return redirect(url_for("archivos"))
 
 
+# ---------- app instalable (PWA) ----------
+def dibujar_icono(lado, maskable=False):
+    """Icono de la app: cuadrado naranja con franja oscura (la marca de Cartel Express)."""
+    esc = 4
+    L = lado * esc
+    im = Image.new("RGBA", (L, L), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    if maskable:
+        d.rectangle((0, 0, L, L), fill=(244, 241, 236, 255))
+        m = int(L * 0.22)
+    else:
+        m = int(L * 0.06)
+    caja = (m, m, L - m, L - m)
+    r = int((L - 2 * m) * 0.22)
+    d.rounded_rectangle(caja, radius=r, fill=(232, 85, 45, 255))
+    franja = Image.new("RGBA", (L, L), (0, 0, 0, 0))
+    ImageDraw.Draw(franja).rectangle((int(L - m - (L - 2 * m) * 0.36), 0, L, L), fill=(28, 27, 26, 255))
+    mascara = Image.new("L", (L, L), 0)
+    ImageDraw.Draw(mascara).rounded_rectangle(caja, radius=r, fill=255)
+    im.paste(franja, (0, 0), Image.composite(franja.getchannel("A"), Image.new("L", (L, L), 0), mascara))
+    return im.resize((lado, lado), Image.LANCZOS)
+
+
+@functools.lru_cache(maxsize=8)
+def icono_png(lado, maskable):
+    ruta = TEMP / f"icono_{lado}_{int(maskable)}.png"
+    dibujar_icono(lado, maskable).save(ruta)
+    return ruta.read_bytes()
+
+
+@app.get("/icono-<int:lado>.png")
+def icono(lado):
+    if lado not in (192, 512):
+        abort(404)
+    return app.response_class(icono_png(lado, False), mimetype="image/png")
+
+
+@app.get("/icono-mask-<int:lado>.png")
+def icono_mask(lado):
+    if lado not in (192, 512):
+        abort(404)
+    return app.response_class(icono_png(lado, True), mimetype="image/png")
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    return app.response_class(json.dumps({
+        "name": "Cartel Express", "short_name": "Cartel Express",
+        "description": "Cartelería y cierres de vídeo",
+        "start_url": "/", "scope": "/", "display": "standalone",
+        "background_color": "#F4F1EC", "theme_color": "#F4F1EC", "lang": "es",
+        "icons": [
+            {"src": "/icono-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+            {"src": "/icono-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+            {"src": "/icono-mask-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable"},
+            {"src": "/icono-mask-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+        ]}, ensure_ascii=False), mimetype="application/manifest+json")
+
+
+@app.get("/sw.js")
+def service_worker():
+    # Siempre pide al servidor (nada de copias viejas): solo sirve para que se pueda instalar.
+    codigo = "self.addEventListener('install',e=>self.skipWaiting());" \
+             "self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));" \
+             "self.addEventListener('fetch',e=>{});"
+    resp = app.response_class(codigo, mimetype="application/javascript")
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 # ---------- ajustes, Drive y actualizaciones ----------
 @app.get("/ajustes")
 def ajustes():
@@ -1334,6 +1404,10 @@ HTML_BASE = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#F4F1EC">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icono-192.png">
+<link rel="apple-touch-icon" href="/icono-192.png">
+<meta name="mobile-web-app-capable" content="yes">
 <title>{{ titulo }} · Cartel Express</title>
 <style>
 :root{--fondo:#F4F1EC;--carta:#FFFFFF;--tinta:#1C1B1A;--suave:#77726B;--linea:#E3DED6;
@@ -1406,6 +1480,7 @@ video.res{width:100%;max-height:60vh;border-radius:10px;background:#000;margin-t
 <main>{{ contenido|safe }}</main>
 <div class="aviso" id="aviso"></div>
 <script>
+if('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(()=>{});
 function avisar(t){ const a=document.getElementById('aviso'); a.textContent=t; a.classList.add('ver');
   clearTimeout(window._av); window._av=setTimeout(()=>a.classList.remove('ver'),2200); }
 </script>
