@@ -38,7 +38,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.5.1"
+VERSION = "3.6.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -204,15 +204,18 @@ def _fuente(ruta, tam):
 # ============================================================
 EFECTOS = ["ninguna", "fundido", "deslizar_izq", "deslizar_der", "deslizar_arriba", "deslizar_abajo", "zoom", "pop", "barrido"]
 DURANTE = ["nada", "latido", "flotar", "zoom_lento"]
-ANIM_DEF = {"entra": 0.0, "sale": 999.0, "ent": "fundido", "ent_dur": 0.6, "sal": "ninguna", "sal_dur": 0.5, "durante": "nada"}
+ANIM_DEF = {"entra": 0.0, "sale": 999.0, "ent": "fundido", "ent_dur": 0.6, "sal": "ninguna", "sal_dur": 0.5, "durante": "nada",
+            "texto": "no", "texto_dur": 1.5}
+TEXTOS_ANIM = ["no", "maquina", "palabras"]
 KENBURNS = ["no", "acercar", "alejar", "izq", "der"]
 
 
 def limpiar_anim(a):
     a = a if isinstance(a, dict) else {}
     r = dict(ANIM_DEF)
-    for k in ("entra", "sale", "ent_dur", "sal_dur"):
+    for k in ("entra", "sale", "ent_dur", "sal_dur", "texto_dur"):
         r[k] = max(0.0, min(999.0, numero(a.get(k), ANIM_DEF[k])))
+    r["texto"] = a.get("texto") if a.get("texto") in TEXTOS_ANIM else "no"
     r["ent"] = a.get("ent") if a.get("ent") in EFECTOS else ANIM_DEF["ent"]
     r["sal"] = a.get("sal") if a.get("sal") in EFECTOS else ANIM_DEF["sal"]
     r["durante"] = a.get("durante") if a.get("durante") in DURANTE else "nada"
@@ -266,7 +269,29 @@ def cajas_iniciales():
     ]
 
 
-TIPOS_PIEZA = {"cartel": "🖼️ Cartel", "portada": "📸 Portada", "animacion": "🎬 Animación"}
+TIPOS_PIEZA = {"cartel": "🖼️ Cartel", "portada": "📸 Portada", "animacion": "🎬 Animación", "cierre": "🔚 Cierre animado"}
+TIPOS_ANIMADOS = ("animacion", "cierre")
+
+
+def es_animada(p):
+    return p.get("tipo") in TIPOS_ANIMADOS
+
+
+def cajas_cierre():
+    cs = [
+        caja("texto", nombre="Título", campo="texto", texto="TÍTULO DEL ESPECTÁCULO", x=7, y=24, w=86, h=16,
+             tam=11, mayus=True, sombra=True),
+        caja("texto", nombre="Fecha", campo="fecha", x=8, y=45, w=84, h=7, tam=6.5, color="#FF4FA3", mayus=True),
+        caja("texto", nombre="Hora", campo="hora", x=20, y=52.5, w=60, h=5, tam=5, color="#FF4FA3"),
+        caja("texto", nombre="Lugar", campo="texto", texto="Nombre de la sala · Ciudad", x=8, y=59, w=84, h=6,
+             tam=4, negrita=False),
+        caja("imagen", nombre="Logo", x=35, y=72, w=30, h=10),
+    ]
+    pasos = [("pop", 0.2), ("deslizar_izq", 0.8), ("deslizar_der", 1.1), ("fundido", 1.5), ("zoom", 1.9)]
+    for c, (efecto, t) in zip(cs, pasos):
+        c["anim"] = dict(ANIM_DEF, ent=efecto, entra=t, ent_dur=0.6)
+    cs[0]["anim"]["durante"] = "latido"
+    return cs
 
 
 def cajas_animacion():
@@ -299,15 +324,18 @@ def fondo_defecto(tipo_pieza="cartel"):
 def pieza_nueva(formato="v916", ancho=None, alto=None, nombre=None, tipo="cartel"):
     f = FORMATOS.get(formato, FORMATOS["v916"])
     tipo = tipo if tipo in TIPOS_PIEZA else "cartel"
-    prefijo = {"portada": "Portada · ", "animacion": "Animación · "}.get(tipo, "")
+    prefijo = {"portada": "Portada · ", "animacion": "Animación · ", "cierre": "Cierre · "}.get(tipo, "")
     p = {"id": nuevo_id(), "tipo": tipo, "nombre": nombre or (prefijo + f["nombre"]),
          "formato": formato, "ancho": int(ancho or f["ancho"]), "alto": int(alto or f["alto"]),
          "fondo": fondo_defecto(tipo),
-         "cajas": {"portada": cajas_portada, "animacion": cajas_animacion}.get(tipo, cajas_iniciales)(),
-         "duracion": 8, "musica": "", "musica_inicio": 0, "musica_fundido": 1.5, "musica_volumen": 100,
+         "cajas": {"portada": cajas_portada, "animacion": cajas_animacion, "cierre": cajas_cierre}.get(tipo, cajas_iniciales)(),
+         "duracion": 5 if tipo == "cierre" else 8, "musica": "", "musica_inicio": 0, "musica_fundido": 1.5, "musica_volumen": 100,
+         "cierre_modo": "encima",
          "modificado": time.time()}
     if tipo == "animacion":
         p["fondo"].update(tipo="degradado", color="#1B1464", color2="#E8552D", angulo=160, mov=True)
+    if tipo == "cierre":
+        p["fondo"].update(tipo="color", color="#000000", opacidad=65)
     return p
 
 
@@ -319,7 +347,8 @@ def normalizar_pieza(p):
         fo["tipo"] = "imagen" if fo.get("imagen") else "color"
     for k, v in fondo_defecto(p["tipo"]).items():
         fo.setdefault(k, v)
-    for k, v in (("duracion", 8), ("musica", ""), ("musica_inicio", 0), ("musica_fundido", 1.5), ("musica_volumen", 100)):
+    for k, v in (("duracion", 8), ("musica", ""), ("musica_inicio", 0), ("musica_fundido", 1.5), ("musica_volumen", 100),
+                 ("cierre_modo", "encima")):
         p.setdefault(k, v)
     for c in p.get("cajas", []):
         c["anim"] = limpiar_anim(c.get("anim"))
@@ -387,6 +416,7 @@ def limpiar_pieza(d, previa=None):
     p["musica_inicio"] = max(0, numero(d.get("musica_inicio"), 0))
     p["musica_fundido"] = min(10, max(0, numero(d.get("musica_fundido"), 1.5)))
     p["musica_volumen"] = min(200, max(0, numero(d.get("musica_volumen"), 100)))
+    p["cierre_modo"] = "final" if d.get("cierre_modo") == "final" else "encima"
     p["cajas"] = [limpiar_caja(c) for c in (d.get("cajas") or []) if isinstance(c, dict)][:80]
     p["modificado"] = time.time()
     return p
@@ -569,8 +599,14 @@ def componer(destino, capa, x, y):
     destino.alpha_composite(trozo, (x0, y0))
 
 
-def capa_de_caja(Wc, Hc, c, valores, ejemplo):
-    """Dibuja una caja en su propia capa. Devuelve (capa, x, y, (bx, by, bw, bh)) o None."""
+def unidades_texto(texto, modo):
+    """Cuántas 'piezas' tiene un texto para animarlo: letras (sin espacios) o palabras."""
+    return len(texto.split()) if modo == "palabras" else len("".join(texto.split()))
+
+
+def capa_de_caja(Wc, Hc, c, valores, ejemplo, revelar=None):
+    """Dibuja una caja en su propia capa. Devuelve (capa, x, y, (bx, by, bw, bh)) o None.
+    revelar = cuántas letras o palabras se ven (para la máquina de escribir); None = todo."""
     base = min(Wc, Hc)
     bx, by = Wc * float(c["x"]) / 100, Hc * float(c["y"]) / 100
     bw, bh = max(1.0, Wc * float(c["w"]) / 100), max(1.0, Hc * float(c["h"]) / 100)
@@ -664,9 +700,25 @@ def capa_de_caja(Wc, Hc, c, valores, ejemplo):
                        stroke_width=grosor, stroke_fill=color_grosor)
                 x += f.getlength(ch_) + esp + (espal if ch_ == " " else 0)
 
+        quedan = None
+        if revelar is not None:
+            if c["anim"].get("texto") == "palabras":
+                quedan = sum(len(p) for p in " ".join(lineas).split()[:revelar])
+            else:
+                quedan = revelar
         for i, (linea, aw) in enumerate(zip(lineas, anchos)):
             x = lx + pad + {"izquierda": 0, "centro": (iw - aw) / 2, "derecha": iw - aw}[c["alin_h"]]
             yb = y0 + i * t * lh + (t * lh - (asc + desc)) / 2 + asc
+            if quedan is not None:
+                k, vistas = 0, 0
+                while k < len(linea) and (vistas < quedan or linea[k] == " "):
+                    if linea[k] != " ":
+                        vistas += 1
+                    k += 1
+                quedan -= vistas
+                linea = linea[:k].rstrip()
+                if not linea:
+                    continue
             if borde > 0:
                 pintar(x, yb, linea, colb, borde + anch_neg, colb)
             pintar(x, yb, linea, col, anch_neg, col)
@@ -810,15 +862,28 @@ class Escena:
         self.base = None if self.mov else (self.foto if (self.foto is not None and self.kb == "no")
                                           else fondo_color_o_degradado(fo, self.W, self.H))
         self._grad = {}
+        self.valores, self.ejemplo = valores or {}, ejemplo
         self.capas = []
         for c in pieza["cajas"]:
             try:
-                r = capa_de_caja(self.W, self.H, c, valores or {}, ejemplo)
+                r = capa_de_caja(self.W, self.H, c, self.valores, ejemplo)
             except Exception as e:
                 print("Caja con problemas:", c.get("nombre"), e)
                 r = None
-            if r:
-                self.capas.append((c, r))
+            info = None
+            if c["tipo"] == "texto" and c["anim"].get("texto", "no") != "no":
+                total = unidades_texto(texto_de_caja(c, self.valores, ejemplo), c["anim"]["texto"])
+                info = {"total": total, "cache": {total: r}}
+            if r or info:
+                self.capas.append((c, r, info))
+
+    def capa_parcial(self, c, info, t):
+        a = c["anim"]
+        dur = max(0.05, float(a.get("texto_dur", 1.5)))
+        n = min(info["total"], int(math.floor(max(0.0, (t - float(a["entra"])) / dur) * info["total"])))
+        if n not in info["cache"]:
+            info["cache"][n] = capa_de_caja(self.W, self.H, c, self.valores, self.ejemplo, revelar=n)
+        return info["cache"][n]
 
     def fondo(self, t):
         if self.mov:
@@ -845,10 +910,15 @@ class Escena:
 
     def fotograma(self, t):
         lienzo = self.fondo(t)
-        for c, (capa, rx, ry, (bx, by, bw, bh)) in self.capas:
+        for c, r, info in self.capas:
             e = estado_caja(c["anim"], t, self.dur)
             if not e:
                 continue
+            if info:
+                r = self.capa_parcial(c, info, t)
+            if not r:
+                continue
+            capa, rx, ry, (bx, by, bw, bh) = r
             op, dx, dy, esc, barr = e
             if op <= 0.003 or esc <= 0.01:
                 continue
@@ -876,14 +946,16 @@ class Escena:
 def instante_completo(pieza):
     """Un momento en el que ya han entrado todas las cajas (para miniaturas y vistas previas)."""
     dur = float(pieza.get("duracion", 8))
-    fin = max([float(c["anim"]["entra"]) + float(c["anim"]["ent_dur"]) for c in pieza["cajas"]] or [0])
+    fin = max([float(c["anim"]["entra"]) + max(float(c["anim"]["ent_dur"]),
+                                                float(c["anim"].get("texto_dur", 0)) if c["anim"].get("texto", "no") != "no" else 0)
+               for c in pieza["cajas"]] or [0])
     return min(dur - 0.01, fin + 0.05)
 
 
 def renderizar(pieza, valores=None, escala=1.0, ejemplo=False, t=None):
     """Dibuja la pieza. Devuelve imagen RGBA. En las animaciones, el instante t (o uno con todo visible)."""
     valores = valores or {}
-    if pieza.get("tipo") == "animacion":
+    if es_animada(pieza):
         return Escena(pieza, valores, escala, ejemplo).fotograma(instante_completo(pieza) if t is None else float(t))
     Wc = max(16, int(round(pieza["ancho"] * escala)))
     Hc = max(16, int(round(pieza["alto"] * escala)))
@@ -1070,12 +1142,68 @@ def procesar_animacion(trabajo):
     log.unlink(missing_ok=True)
 
 
+def procesar_cierre(trabajo):
+    """Pone la animación del cierre encima del final del vídeo o la añade después (con el último fotograma congelado)."""
+    w, h, dur, fps, audio = analizar_video(trabajo["video"])
+    if dur <= 0:
+        raise ValueError("No se ha podido leer la duración del vídeo.")
+    w2, h2 = w - w % 2, h - h % 2
+    pieza = trabajo["pieza"]
+    escena = Escena(pieza, trabajo["valores"], min(w2 / pieza["ancho"], h2 / pieza["alto"]))
+    D = escena.dur
+    final = trabajo.get("cierre_modo") == "final"
+    t0 = dur if final else max(0.0, dur - D)
+    total = dur + D if final else dur
+    n = max(1, int(round((total - t0) * fps)))
+    ox, oy = (w2 - escena.W) // 2, (h2 - escena.H) // 2
+    base = f"[0:v]scale={w2}:{h2},setsar=1,format=yuv420p" + (f",tpad=stop_mode=clone:stop_duration={D:.3f}" if final else "")
+    filtro = (f"{base}[b];[1:v]setpts=PTS-STARTPTS+{t0:.3f}/TB[a];"
+              f"[b][a]overlay=0:0:eof_action=pass,format=yuv420p[v]")
+    cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(trabajo["video"]),
+           "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{w2}x{h2}", "-r", f"{fps:.3f}", "-i", "-"]
+    if audio:
+        if final:
+            filtro += f";[0:a]apad=whole_dur={total:.3f}[au]"
+            mapa_audio = ["-map", "[au]"]
+        else:
+            mapa_audio = ["-map", "0:a:0"]
+        cmd += ["-filter_complex", filtro, "-map", "[v]"] + mapa_audio + ["-c:a", "aac", "-b:a", "192k"]
+    else:
+        cmd += ["-filter_complex", filtro, "-map", "[v]"]
+    salida = SALIDAS / trabajo["archivo"]
+    cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(CALIDAD_CRF), "-movflags", "+faststart",
+            "-t", f"{total:.3f}", str(salida)]
+    log = TEMP / f"{trabajo['id']}.log"
+    with open(log, "w", encoding="utf-8", errors="ignore") as flog:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=flog, **SIN_VENTANA)
+        try:
+            for i in range(n):
+                im = escena.fotograma(i / fps)
+                if im.size != (w2, h2):
+                    lienzo = Image.new("RGBA", (w2, h2), (0, 0, 0, 0))
+                    lienzo.paste(im, (ox, oy))
+                    im = lienzo
+                proc.stdin.write(im.tobytes())
+                trabajo["progreso"] = max(2, min(99, int((i + 1) / n * 100)))
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+        proc.wait()
+    if proc.returncode != 0:
+        try:
+            txt = log.read_text("utf-8", errors="ignore").strip().splitlines()[-3:]
+        except Exception:
+            txt = []
+        raise RuntimeError(" | ".join(txt) or "FFmpeg ha fallado.")
+    log.unlink(missing_ok=True)
+
+
 def trabajador():
     while True:
         trabajo = COLA.get()
         trabajo["estado"] = "procesando"
         try:
-            (procesar_animacion if trabajo.get("modo") == "animacion" else procesar)(trabajo)
+            {"animacion": procesar_animacion, "cierre": procesar_cierre}.get(trabajo.get("modo"), procesar)(trabajo)
             trabajo["drive"] = copiar_a_drive(SALIDAS / trabajo["archivo"], trabajo.get("proyecto", ""))
             trabajo["estado"], trabajo["progreso"] = "listo", 100
         except Exception as e:
@@ -1394,7 +1522,7 @@ def pieza_mini(pid, tid):
 def pieza_usar(pid, tid):
     pr = cargar_proyecto(pid)
     t = buscar_pieza(pr, tid)
-    plantilla = {"portada": HTML_PORTADA, "animacion": HTML_ANIM_USAR}.get(t.get("tipo"), HTML_USAR)
+    plantilla = {"portada": HTML_PORTADA, "animacion": HTML_ANIM_USAR, "cierre": HTML_CIERRE_USAR}.get(t.get("tipo"), HTML_USAR)
     return pagina(t["nombre"], "proyectos", render_template_string(plantilla, pr=pr, t=t))
 
 
@@ -1458,6 +1586,33 @@ def pieza_animar(pid, tid):
                           "pieza": copy.deepcopy(t), "valores": {k: str(v) for k, v in valores.items()},
                           "etiqueta": etiqueta_valores(valores, t), "proyecto": pr["nombre"], "drive": False,
                           "archivo": nombre_salida(t["nombre"], valores, t, ".mp4")}
+        COLA.put(TRABAJOS[tid2])
+        ids.append(tid2)
+    return jsonify(trabajos=ids)
+
+
+@app.post("/p/<pid>/t/<tid>/cierre")
+def pieza_cierre(pid, tid):
+    pr = cargar_proyecto(pid)
+    t = buscar_pieza(pr, tid)
+    video = request.files.get("video")
+    if not video or not video.filename:
+        return jsonify(error="Falta el vídeo."), 400
+    lote = nuevo_id()
+    ruta_video = guardar_subida(video, ENTRADAS, lote)
+    try:
+        analizar_video(ruta_video)
+    except Exception as e:
+        return jsonify(error=f"No puedo leer ese vídeo: {e}"), 400
+    modo = "final" if request.form.get("modo") == "final" else "encima"
+    ids = []
+    for valores in filas_de(request.form)[:30]:
+        tid2 = nuevo_id()
+        TRABAJOS[tid2] = {"id": tid2, "estado": "en cola", "progreso": 0, "error": "", "modo": "cierre",
+                          "cierre_modo": modo, "pieza": copy.deepcopy(t), "video": str(ruta_video),
+                          "valores": {k: str(v) for k, v in valores.items()},
+                          "etiqueta": etiqueta_valores(valores, t), "proyecto": pr["nombre"], "drive": False,
+                          "archivo": nombre_salida(Path(video.filename).stem, valores, t, ".mp4")}
         COLA.put(TRABAJOS[tid2])
         ids.append(tid2)
     return jsonify(trabajos=ids)
@@ -2040,14 +2195,14 @@ HTML_PROYECTO = r"""
 <h2>Nueva pieza</h2>
 <form class="carta" method="post" action="/p/{{ pr.id }}/nueva">
   <label style="margin-top:0">¿Qué quieres crear?</label>
-  <div class="seg" id="segTipoPieza">
+  <div class="seg" id="segTipoPieza" style="display:grid;grid-template-columns:1fr 1fr">
     <button type="button" data-v="cartel" class="on">🖼️ Cartel</button>
     <button type="button" data-v="portada">📸 Portada</button>
     <button type="button" data-v="animacion">🎬 Animación</button>
+    <button type="button" data-v="cierre">🔚 Cierre</button>
   </div>
   <input type="hidden" name="tipo" id="tipoPieza" value="cartel">
   <p class="nota" id="explTipo">Diseño estático: se exporta como imagen o se añade a un vídeo.</p>
-  <p class="nota">🔚 Cierre animado (animación al final de tu vídeo): en la próxima actualización.</p>
   <label>Formato</label>
   <select name="formato" id="selFormato" onchange="document.getElementById('medidas').style.display=this.value==='custom'?'grid':'none'">
     {% for k, f in formatos.items() %}<option value="{{ k }}">{{ f.nombre }}{% if k != 'custom' %} · {{ f.ancho }}×{{ f.alto }}{% endif %}</option>{% endfor %}
@@ -2065,6 +2220,7 @@ document.querySelectorAll('#segTipoPieza button').forEach(b => b.onclick = () =>
   document.getElementById('explTipo').textContent = {
     portada: 'Plantilla (textos, marcos, bandas…) que va encima de un fotograma de tu vídeo. Se exporta como imagen de portada.',
     animacion: 'Vídeo con textos e imágenes que entran y salen animados, fondo en movimiento y música. Se exporta como MP4 o foto.',
+    cierre: 'Animación para el final de tus vídeos: subes el vídeo, rellenas los datos y la pone encima de los últimos segundos o añadida al final.',
     cartel: 'Diseño estático: se exporta como imagen o se añade a un vídeo.'}[b.dataset.v];
   if(b.dataset.v !== 'cartel'){ const s = document.getElementById('selFormato'); s.value = 'v916'; s.onchange(); }
 });
@@ -2566,6 +2722,126 @@ anadirFila(); pedirPrevia();
 """
 
 
+HTML_CIERRE_USAR = r"""
+<div style="display:flex;align-items:center;gap:8px;margin:4px 0 8px">
+  <a class="btn mini borde" href="/p/{{ pr.id }}">←</a>
+  <h1 style="margin:0;font-size:19px">{{ t.nombre }}</h1>
+  <a class="btn mini borde" href="/p/{{ pr.id }}/t/{{ t.id }}/editar" style="margin-left:auto">✏️</a>
+</div>
+<p class="nota">{{ pr.nombre }} · cierre de {{ t.duracion }} s</p>
+
+<h2>Tu vídeo</h2>
+<div class="carta">
+  <label class="subir" id="cajaVideo"><input type="file" id="video" accept="video/*"><span id="txtVideo">📹 Elegir el vídeo montado</span></label>
+  <p class="nota" id="infoVideo"></p>
+  <label>Cómo se pone el cierre</label>
+  <div class="seg" id="segModo">
+    <button type="button" data-v="encima">Encima del final</button>
+    <button type="button" data-v="final">Añadido al final</button>
+  </div>
+  <p class="nota" id="explModo"></p>
+</div>
+
+<h2>Datos</h2>
+<div id="filas"></div>
+<button class="btn borde" style="width:100%" type="button" onclick="anadirFila()">＋ Otra fecha (un vídeo por cada una)</button>
+<button class="btn claro" style="width:100%;margin-top:10px" type="button" onclick="verPrevia()">👁️ Ver cómo queda el cierre</button>
+<img id="previa" alt="" style="display:none;max-width:100%;max-height:60vh;margin:10px auto 0;border-radius:8px;background:repeating-conic-gradient(#e8e4dd 0 25%,#f6f3ee 0 50%) 50%/16px 16px">
+
+<button class="btn grande" style="margin-top:16px" id="bVideo" type="button" onclick="generar()">🎬 Generar vídeo con el cierre</button>
+<div id="resVideo"></div>
+
+<script>const T = {{ t|tojson }}; const URLP = '/p/{{ pr.id }}/t/{{ t.id }}';</script>
+<script>{% raw %}
+const $ = id => document.getElementById(id);
+const campos = T.cajas.filter(c => c.tipo === 'texto' && c.campo !== 'fijo');
+let modo = T.cierre_modo || 'encima', info = null;
+document.querySelectorAll('#segModo button').forEach(b => { b.classList.toggle('on', b.dataset.v === modo);
+  b.onclick = () => { modo = b.dataset.v; document.querySelectorAll('#segModo button').forEach(x => x.classList.toggle('on', x === b)); explicar(); }; });
+function explicar(){
+  const D = +T.duracion, coma = n => n.toFixed(1).replace('.', ',');
+  $('explModo').textContent = modo === 'encima'
+    ? `La animación aparece encima de los últimos ${coma(D)} s del vídeo. El audio queda igual.`
+    : `La animación se añade después del vídeo (${coma(D)} s más), sobre su último fotograma congelado. El audio se mantiene y el final queda en silencio.`;
+  if(info) $('infoVideo').textContent = `Dura ${coma(info.d)} s · ${info.w}×${info.h} · ` +
+    (modo === 'encima' ? `el cierre empieza en el segundo ${coma(Math.max(0, info.d - D))}` : `el resultado durará ${coma(info.d + D)} s`);
+}
+$('video').onchange = e => {
+  const f = e.target.files[0]; if(!f) return;
+  $('cajaVideo').classList.add('ok'); $('txtVideo').textContent = '📹 ' + f.name;
+  const v = document.createElement('video'); v.preload = 'metadata'; v.muted = true;
+  v.onloadedmetadata = () => { info = {w: v.videoWidth, h: v.videoHeight, d: v.duration || 0}; explicar(); URL.revokeObjectURL(v.src); };
+  v.src = URL.createObjectURL(f);
+};
+function renumerar(){ const t = document.querySelectorAll('#filas .fila-datos');
+  t.forEach((c, i) => { c.querySelector('.num').textContent = t.length > 1 ? 'Versión ' + (i+1) : 'Datos del cierre';
+    c.querySelector('.x').style.visibility = t.length > 1 ? 'visible' : 'hidden'; }); }
+function anadirFila(){
+  const ant = document.querySelector('#filas .fila-datos:last-child');
+  const n = document.createElement('div'); n.className = 'carta fila-datos'; n.style.borderLeft = '4px solid var(--acento)';
+  n.innerHTML = '<div style="display:flex;justify-content:space-between;font-weight:700"><span class="num"></span><button type="button" class="x" style="background:none;border:0;font-size:24px;color:var(--suave)">×</button></div>';
+  if(!campos.length) n.insertAdjacentHTML('beforeend', '<p class="nota">Este cierre no tiene campos para rellenar: todo es fijo.</p>');
+  campos.forEach(c => {
+    const l = document.createElement('label'); l.textContent = c.nombre || 'Texto';
+    let i;
+    if(c.campo === 'fecha'){ i = document.createElement('input'); i.type = 'date'; }
+    else if(c.campo === 'hora'){ i = document.createElement('input'); i.type = 'time'; }
+    else { i = document.createElement('textarea'); i.rows = 1; i.style.minHeight = '44px'; i.placeholder = c.texto || ''; }
+    i.dataset.k = c.id;
+    if(ant && c.campo !== 'fecha'){ const a = ant.querySelector(`[data-k="${c.id}"]`); if(a) i.value = a.value; }
+    else if(!ant && c.campo === 'texto') i.value = c.texto || '';
+    n.append(l, i);
+  });
+  n.querySelector('.x').onclick = () => { n.remove(); renumerar(); };
+  $('filas').appendChild(n); renumerar();
+}
+function filas(){ return [...document.querySelectorAll('#filas .fila-datos')].map(f => {
+  const o = {}; f.querySelectorAll('[data-k]').forEach(i => o[i.dataset.k] = i.value); return o; }); }
+async function verPrevia(){
+  const fd = new FormData(); fd.append('valores', JSON.stringify(filas()[0] || {}));
+  fd.append('t', Math.min(T.duracion - 0.05, Math.max(0, ...T.cajas.map(c => +c.anim.entra + Math.max(+c.anim.ent_dur, c.anim.texto !== 'no' ? +c.anim.texto_dur : 0))) + 0.05));
+  const r = await fetch(URLP + '/fotograma', {method: 'POST', body: fd}); if(!r.ok) return;
+  const img = $('previa'); img.src = URL.createObjectURL(await r.blob()); img.style.display = 'block';
+  img.scrollIntoView({behavior: 'smooth', block: 'center'});
+}
+function generar(){
+  const f = $('video').files[0]; if(!f){ alert('Primero elige el vídeo.'); return; }
+  const fd = new FormData(); fd.append('video', f); fd.append('filas', JSON.stringify(filas())); fd.append('modo', modo);
+  const btn = $('bVideo'); btn.disabled = true;
+  const caja = $('resVideo');
+  caja.innerHTML = `<div class="carta" style="margin-top:12px"><div class="estado">Subiendo vídeo… <b>0%</b></div><div class="barra"><b></b></div></div>`;
+  const xhr = new XMLHttpRequest(); xhr.open('POST', URLP + '/cierre');
+  xhr.upload.onprogress = e => { if(e.lengthComputable){ const p = Math.round(e.loaded / e.total * 100);
+    caja.querySelector('.estado b').textContent = p + '%'; caja.querySelector('.barra b').style.width = p + '%'; } };
+  xhr.onload = () => {
+    btn.disabled = false; let r = {}; try{ r = JSON.parse(xhr.responseText); }catch(e){}
+    if(xhr.status !== 200){ caja.innerHTML = `<p class="estado mal">❌ ${r.error || 'Error al subir'}</p>`; return; }
+    caja.innerHTML = r.trabajos.map(id => `<div class="carta" id="t_${id}" style="margin-top:12px"><b class="et">En cola…</b><div class="estado">Esperando</div><div class="barra"><b></b></div></div>`).join('');
+    vigilar(r.trabajos);
+  };
+  xhr.onerror = () => { btn.disabled = false; caja.innerHTML = '<p class="estado mal">❌ Se cortó la conexión</p>'; };
+  xhr.send(fd);
+}
+function vigilar(ids){
+  const pend = new Set(ids);
+  const t = setInterval(async () => {
+    let d = []; try{ d = await (await fetch('/api/estado?ids=' + [...pend].join(','))).json(); }catch(e){ return; }
+    d.forEach(x => { const c = $('t_' + x.id); if(!c) return;
+      c.querySelector('.et').textContent = x.etiqueta; const e = c.querySelector('.estado');
+      if(x.estado === 'listo'){ pend.delete(x.id); e.textContent = '✅ Listo'; e.className = 'estado ok'; c.querySelector('.barra').remove();
+        c.insertAdjacentHTML('beforeend', `<video class="res" src="/ver/${x.archivo}" controls playsinline preload="metadata"></video>
+          <div class="acciones"><a class="btn" href="/descargar/${x.archivo}">⬇️ Descargar vídeo</a>${x.drive ? '<span class="chip">☁️ Copiado a Drive</span>' : ''}</div>`); }
+      else if(x.estado === 'error'){ pend.delete(x.id); e.textContent = '❌ ' + x.error; e.className = 'estado mal'; }
+      else { e.textContent = x.estado === 'en cola' ? 'En cola…' : `Generando… ${x.progreso}%`; c.querySelector('.barra b').style.width = x.progreso + '%'; }
+    });
+    if(!pend.size) clearInterval(t);
+  }, 1500);
+}
+explicar(); anadirFila();
+{% endraw %}</script>
+"""
+
+
 HTML_EDITOR = r"""
 <style>
 main{padding-top:8px}
@@ -2636,14 +2912,15 @@ main{padding-top:8px}
   <button class="btn mini borde" type="button" id="bGuias" onclick="alternarGuias()">📐 Guías</button>
   <button class="btn mini borde" type="button" onclick="deshacer()">↶ Deshacer</button>
   <button class="btn mini borde" type="button" onclick="verReal()">👁️ Real</button>
-  {% if t.tipo == 'animacion' %}<button class="btn mini borde" type="button" onclick="panelMusica()">🎵 Música</button>{% endif %}
+  {% if t.tipo in ('animacion', 'cierre') %}<button class="btn mini borde" type="button" onclick="panelMusica()">🎵 Música</button>
+  <button class="btn mini claro" type="button" onclick="panelEstilos()">✨ Estilos</button>{% endif %}
 </div>
 <div id="zona"><div id="esc" class="editando">
   <div id="bgPruebaCaja"></div><div id="bgColor"></div><div id="bgImg"></div><div id="bgVelo"></div>
   <div class="guias" id="guias"></div>
   <div class="guia" id="guiaV"></div><div class="guia" id="guiaH"></div>
 </div></div>
-{% if t.tipo == 'animacion' %}
+{% if t.tipo in ('animacion', 'cierre') %}
 <div class="transporte">
   <button class="btn" type="button" id="bPlay" onclick="reproducir()">▶</button>
   <input type="range" id="barraT" min="0" step="0.01" value="0">
@@ -2667,7 +2944,8 @@ let T = {{ t|tojson }};
 const FUENTES = {{ fuentes|tojson }};
 const URLP = '/p/{{ pr.id }}/t/{{ t.id }}';
 const ES_PORTADA = {{ 'true' if t.tipo == 'portada' else 'false' }};
-const ES_ANIM = {{ 'true' if t.tipo == 'animacion' else 'false' }};
+const ES_ANIM = {{ 'true' if t.tipo in ('animacion', 'cierre') else 'false' }};
+const ES_CIERRE = {{ 'true' if t.tipo == 'cierre' else 'false' }};
 </script>
 <script>{% raw %}
 const $ = id => document.getElementById(id);
@@ -2701,6 +2979,25 @@ function estadoCaja(a, t, dur){
   else if(a.durante === 'zoom_lento') r.s *= 1 + 0.08 * Math.min(1, tt / Math.max(0.1, (final ? dur : s1) - e0));
   return r;
 }
+function prepararRevelado(d, tx, c){
+  /* Cada letra en su <span>: así se ocultan sin mover nada (igual que en el servidor) */
+  const texto = tx.textContent; tx.textContent = '';
+  const letras = [];
+  for(const ch of texto){
+    if(/\s/.test(ch)) tx.appendChild(document.createTextNode(ch));
+    else { const sp = document.createElement('span'); sp.textContent = ch; tx.appendChild(sp); letras.push(sp); }
+  }
+  const palabras = texto.split(/\s+/).filter(Boolean);
+  const acum = [0]; palabras.forEach(p => acum.push(acum[acum.length - 1] + [...p].length));
+  d._rev = {letras, acum, total: c.anim.texto === 'palabras' ? palabras.length : letras.length};
+}
+function aplicarRevelado(d, c){
+  const r = d._rev; if(!r) return;
+  const a = c.anim, dur = Math.max(0.05, +a.texto_dur);
+  const n = Math.min(r.total, Math.floor(Math.max(0, (tiempo - a.entra) / dur) * r.total));
+  const lim = a.texto === 'palabras' ? r.acum[n] : n;
+  r.letras.forEach((sp, i) => { sp.style.visibility = i < lim ? '' : 'hidden'; });
+}
 function aplicarTiempo(){
   if(!ES_ANIM) return;
   const Ws = esc.clientWidth, Hs = esc.clientHeight, dur = +T.duracion, fo = T.fondo;
@@ -2722,6 +3019,7 @@ function aplicarTiempo(){
     d.style.opacity = c.opacidad / 100 * e.op;
     d.style.transform = `translate(${e.dx * Ws / 100}px, ${e.dy * Hs / 100}px) scale(${e.s})`;
     d.style.clipPath = e.w < 1 ? `inset(0 ${(1 - e.w) * 100}% 0 0)` : '';
+    aplicarRevelado(d, c);
   });
   $('barraT').value = tiempo; $('tiempoT').textContent = tiempo.toFixed(1).replace('.', ',') + ' s';
   pintarLinea();
@@ -2847,6 +3145,7 @@ function dibujar(){
       else if(!forma) d.classList.add('vacia');
     } else {
       const tx = document.createElement('div'); tx.className = 'tx'; tx.textContent = textoCaja(c);
+      if(ES_ANIM && c.anim.texto && c.anim.texto !== 'no') prepararRevelado(d, tx, c);
       if(!tx.textContent && !forma) d.classList.add('vacia');
       tx.style.fontFamily = `'FX_${c.fuente}', Arial, sans-serif`;
       tx.style.fontWeight = c.negrita ? '700' : '400'; tx.style.fontStyle = c.cursiva ? 'italic' : 'normal';
@@ -3022,6 +3321,9 @@ function pintarPanel(){
     h += `<div class="bloque"><b>Entrada</b>` + fila(campoHTML({k: 'ent', l: 'Efecto', t: 'select', o: ops}), campoHTML({k: 'ent_dur', l: 'Duración (s)', t: 'num', step: 0.1})) + `</div>`;
     if(a.sale < dur) h += `<div class="bloque"><b>Salida</b>` + fila(campoHTML({k: 'sal', l: 'Efecto', t: 'select', o: ops}), campoHTML({k: 'sal_dur', l: 'Duración (s)', t: 'num', step: 0.1})) + `</div>`;
     h += `<div class="bloque"><b>Mientras está</b>` + campoHTML({k: 'durante', l: '', t: 'select', o: [['nada', 'Quieta'], ['latido', '💓 Latido suave'], ['flotar', '🎈 Flotar'], ['zoom_lento', '🔎 Zoom lento']]}) + `</div>`;
+    if(!img) h += `<div class="bloque"><b>Texto animado</b>` + fila(campoHTML({k: 'texto', l: '', t: 'select',
+        o: [['no', 'Aparece entero'], ['maquina', '⌨️ Máquina de escribir'], ['palabras', '💬 Palabra a palabra']]}),
+        c.anim.texto && c.anim.texto !== 'no' ? campoHTML({k: 'texto_dur', l: 'Tarda (s)', t: 'num', step: 0.1}) : '<div></div>') + `</div>`;
     h += `<div class="acciones"><button class="btn mini claro" type="button" id="verCaja">▶ Ver su entrada</button></div>`;
   }
   if(pestana === 'posicion'){
@@ -3039,7 +3341,7 @@ function pintarPanel(){
   pn.innerHTML = h;
 
   if(pestana === 'anim'){
-    enlazar(pn, c.anim, []);
+    enlazar(pn, c.anim, ['texto']);
     if(c.anim.sale >= +T.duracion) pn.querySelector('[data-k="sale"]').value = '';
     const hf = $('hastaFinal');
     hf.onchange = () => { antes(); c.anim.sale = hf.checked ? 999 : Math.max(c.anim.entra + 1, Math.min(+T.duracion - 0.5, c.anim.entra + 3));
@@ -3064,6 +3366,13 @@ function pintarPanel(){
 function panelFondo(pn){
   const fo = T.fondo;
   let h = `<b style="font-size:16px">🎨 Fondo</b><p class="nota">Toca una caja para editarla, o usa ＋ Texto / ＋ Imagen / ＋ Forma.</p>`;
+  if(ES_CIERRE) h += `<div class="carta" style="background:var(--acento2);border:0;margin:8px 0"><b>🔚 Cómo va este cierre en tu vídeo</b>
+    <div class="seg" id="segCierre"><button type="button" data-cm="encima">Encima del final</button><button type="button" data-cm="final">Añadido al final</button></div>
+    <p class="nota" style="margin-top:6px">${T.cierre_modo === 'final'
+      ? 'Se añade después del vídeo, sobre el último fotograma congelado. Con el fondo semitransparente se verá ese fotograma detrás.'
+      : 'Aparece encima de los últimos segundos del vídeo. Con el fondo semitransparente se ve el vídeo debajo.'}
+      Dura lo que pongas en <b>Duración</b> (abajo). El audio de tu vídeo se respeta.</p>
+    <label>Vídeo o foto de prueba (solo para ver cómo queda; no se guarda)</label><input type="file" accept="video/*,image/*" id="prueba"></div>`;
   if(ES_PORTADA) h += `<div class="carta" style="background:var(--acento2);border:0;margin:8px 0"><b>📸 En una portada el fondo es el vídeo.</b>
     <p class="nota" style="margin-top:4px">Este fondo va <b>encima</b> del vídeo: déjalo en 0% para verlo limpio, o súbelo un poco para oscurecerlo o teñirlo.</p>
     <label>Vídeo o foto de prueba (solo para ver cómo queda; no se guarda)</label><input type="file" accept="video/*,image/*" id="prueba"></div>`;
@@ -3089,6 +3398,8 @@ function panelFondo(pn){
   }
   if(ES_ANIM) h += `<div class="bloque"><b>⏱ Duración de la animación</b><div class="fila"><div><input type="number" id="durT" min="1" max="60" step="0.5"></div><div class="nota" style="align-self:center">segundos (máx. 60)</div></div></div>`;
   pn.innerHTML = h;
+  if(ES_CIERRE) pn.querySelectorAll('[data-cm]').forEach(b => { b.classList.toggle('on', T.cierre_modo === b.dataset.cm);
+    b.onclick = () => { antes(); T.cierre_modo = b.dataset.cm; despues(); pintarPanel(); }; });
   const dT = $('durT'); if(dT){ dT.value = T.duracion; dT.onchange = () => { antes(); T.duracion = Math.min(60, Math.max(1, parseFloat(dT.value) || 8));
     $('barraT').max = T.duracion; tiempo = Math.min(tiempo, T.duracion); despues(); dibujar(); }; }
   enlazar(pn, fo);
@@ -3117,7 +3428,7 @@ function anadir(tipo){
     interlineado: 1.15, espaciado: 0, palabras: 0, negrita: true, cursiva: false, mayus: false, alin_h: 'centro', alin_v: 'medio', color: '#FFFFFF',
     borde: 0, borde_color: '#000000', sombra: false, sombra_color: '#000000', sombra_op: 70, sombra_x: 0.4, sombra_y: 0.4, sombra_blur: 0.8,
     relleno_color: esForma ? '#E8552D' : '#000000', relleno_op: esForma ? 100 : 0, radio: 0, margen: 0, marco: 0, marco_color: '#FFFFFF', opacidad: 100,
-    anim: {entra: ES_ANIM ? Math.round(tiempo * 10) / 10 : 0, sale: 999, ent: 'fundido', ent_dur: 0.6, sal: 'ninguna', sal_dur: 0.5, durante: 'nada'}};
+    anim: {entra: ES_ANIM ? Math.round(tiempo * 10) / 10 : 0, sale: 999, ent: 'fundido', ent_dur: 0.6, sal: 'ninguna', sal_dur: 0.5, durante: 'nada', texto: 'no', texto_dur: 1.5}};
   T.cajas.push(c); despues(); pestana = esForma ? 'estilo' : tipo === 'imagen' ? 'imagen' : 'texto'; elegir(c.id);
   $('panel').scrollIntoView({behavior: 'smooth', block: 'start'});
 }
@@ -3136,6 +3447,43 @@ async function guardar(ir){
   if(!r.ok){ alert('No se pudo guardar'); return; }
   sucio = false; avisar('✅ Guardado');
   if(ir === true) location.href = URLP + '/usar';
+}
+const ESTILOS = {
+  elegante: {n: '🕊️ Elegante', d: 'Fundidos suaves, uno tras otro. El título se acerca despacio.', paso: 0.5, inicio: 0.3,
+    fx: i => ({ent: 'fundido', ent_dur: 1.0, durante: i === 0 ? 'zoom_lento' : 'nada'})},
+  comico: {n: '🤡 Cómico', d: 'Todo entra con "pop" y rebote; el título late.', paso: 0.35, inicio: 0.2,
+    fx: i => ({ent: 'pop', ent_dur: 0.6, durante: i === 0 ? 'latido' : 'nada'})},
+  cine: {n: '🎬 Cine', d: 'Barridos lentos y zoom suave, como unos títulos de crédito.', paso: 0.6, inicio: 0.4,
+    fx: i => ({ent: i === 0 ? 'zoom' : 'barrido', ent_dur: 0.9, durante: i === 0 ? 'zoom_lento' : 'nada'}), kb: 'acercar'},
+  dinamico: {n: '⚡ Dinámico', d: 'Entran deslizando desde los lados, rápido y alternando.', paso: 0.25, inicio: 0.15,
+    fx: i => ({ent: ['deslizar_izq', 'deslizar_der', 'deslizar_abajo'][i % 3], ent_dur: 0.45, durante: 'nada'})},
+  maquina: {n: '⌨️ Máquina de escribir', d: 'Los textos se escriben letra a letra; las imágenes aparecen con fundido.', paso: 0.9, inicio: 0.3,
+    fx: (i, c) => c.tipo === 'texto' ? {ent: 'ninguna', ent_dur: 0, texto: 'maquina', texto_dur: 0.8} : {ent: 'fundido', ent_dur: 0.6}},
+  quieto: {n: '⏸ Sin animación', d: 'Todo visible desde el principio (útil para empezar de cero).', paso: 0, inicio: 0,
+    fx: () => ({ent: 'ninguna', ent_dur: 0, durante: 'nada'})},
+};
+function panelEstilos(){
+  sel = null; pintarCapas(); dibujar();
+  const pn = $('panel');
+  pn.innerHTML = `<b style="font-size:16px">✨ Estilos de animación</b><p class="nota">Animan todas las cajas de golpe, de arriba abajo. Luego puedes retocar cada una en su pestaña 🎬. Si no te gusta, ↶ Deshacer.</p>` +
+    Object.entries(ESTILOS).map(([k, e]) => `<button type="button" class="btn borde" data-estilo="${k}" style="width:100%;justify-content:flex-start;text-align:left;margin-top:8px;flex-direction:column;align-items:flex-start;gap:2px">
+      <span>${e.n}</span><span class="nota" style="margin:0;font-weight:400">${e.d}</span></button>`).join('') +
+    `<div class="acciones" style="margin-top:14px"><button class="btn mini borde" type="button" onclick="elegir(null)">← Volver al fondo</button></div>`;
+  pn.querySelectorAll('[data-estilo]').forEach(b => b.onclick = () => aplicarEstilo(b.dataset.estilo));
+  pn.scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+function aplicarEstilo(clave){
+  const e = ESTILOS[clave]; antes();
+  const orden = T.cajas.filter(c => !(c.tipo === 'texto' && !textoCaja(c) && !(c.relleno_op > 0 || c.marco > 0)))
+                       .sort((a, b) => a.y - b.y);
+  orden.forEach((c, i) => {
+    const fx = e.fx(i, c);
+    c.anim = Object.assign({}, c.anim, {entra: Math.round((e.inicio + i * e.paso) * 10) / 10, sale: 999, sal: 'ninguna',
+      durante: 'nada', texto: 'no', texto_dur: 1.5}, fx);
+  });
+  if(e.kb && T.fondo.tipo === 'imagen') T.fondo.kenburns = e.kb;
+  despues(); avisar('✅ Estilo aplicado');
+  parar(); tiempo = 0; dibujar(); reproducir();
 }
 function panelMusica(){
   sel = null; pintarCapas(); dibujar();
@@ -3170,7 +3518,7 @@ window.addEventListener('beforeunload', e => { if(sucio){ e.preventDefault(); e.
 if(ES_ANIM){
   const b = $('barraT'); b.max = T.duracion;
   b.oninput = () => { parar(); tiempo = parseFloat(b.value); aplicarTiempo(); };
-  tiempo = Math.min(T.duracion - 0.01, Math.max(0, ...T.cajas.map(c => +c.anim.entra + +c.anim.ent_dur)) + 0.05);
+  tiempo = Math.min(T.duracion - 0.01, Math.max(0, ...T.cajas.map(c => +c.anim.entra + Math.max(+c.anim.ent_dur, c.anim.texto && c.anim.texto !== 'no' ? +c.anim.texto_dur : 0))) + 0.05);
 }
 dibujar(); pintarPanel();
 {% endraw %}</script>

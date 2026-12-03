@@ -3,8 +3,9 @@
 Cartelería por proyectos y cierres de vídeos promocionales, manejable desde el móvil.
 
 - **Proyectos → piezas** en 16:9, 9:16, Stories, Feed 4:5, Feed 1:1, A4 o tamaño personalizado.
-- **Tipos de pieza**: 🖼️ Cartel (estático), 🎬 Animación (MP4 con entradas/salidas animadas por caja, fondo con Ken Burns o degradado en movimiento y música; también foto de cualquier instante) y 📸 Portada de reel (plantilla encima de un fotograma de tu vídeo; se exporta a 1080×1920, cuadrícula 3:4 o tamaño libre).
+- **Tipos de pieza**: 🖼️ Cartel (estático), 🎬 Animación (MP4 con entradas/salidas animadas por caja, fondo con Ken Burns o degradado en movimiento y música; también foto de cualquier instante) 🔚 Cierre animado (la animación encima de los últimos segundos de tu vídeo o añadida al final, con el audio respetado) y 📸 Portada de reel (plantilla encima de un fotograma de tu vídeo; se exporta a 1080×1920, cuadrícula 3:4 o tamaño libre).
 - **Fondo** de color, degradado (2–3 colores con dirección) o imagen. **Formas** y **marcos** de caja.
+- **Textos animados** (máquina de escribir, palabra a palabra) y **estilos de animación de un toque** (Elegante, Cómico, Cine, Dinámico…).
 - **Guías** por formato: centro, tercios, márgenes, zonas que tapa Instagram, recorte 3:4 del perfil, zona segura 16:9 y sangrado A4.
 - **Editor táctil**: cajas de texto e imagen, fondo de color o foto, fuentes propias, ajuste automático del texto, borde, sombra, interlineado, espacio entre letras y palabras…
 - **Usar una pieza**: exportar PNG/JPG o añadirla a un vídeo (encima del final con el audio intacto, o añadida al final).
