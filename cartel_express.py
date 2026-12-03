@@ -38,7 +38,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.5.0"
+VERSION = "3.5.1"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -2272,7 +2272,7 @@ explicar(); anadirFila();
 
 HTML_PORTADA = r"""
 <style>
-#visor{position:relative;margin:0 auto;overflow:hidden;background:#111;border-radius:8px;box-shadow:0 2px 12px rgba(0,0,0,.2)}
+#visor{position:relative;z-index:0;isolation:isolate;margin:0 auto;overflow:hidden;background:#111;border-radius:8px;box-shadow:0 2px 12px rgba(0,0,0,.2)}
 #visor video,#visor img.fondo{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 #capa{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #vacio{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#bbb;font-weight:600;text-align:center;padding:20px}
@@ -2574,7 +2574,7 @@ main{padding-top:8px}
 .herr{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px;margin-bottom:6px}
 .herr .btn{white-space:nowrap;flex:0 0 auto}
 #zona{display:flex;justify-content:center}
-#esc{position:relative;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;
+#esc{position:relative;z-index:0;isolation:isolate;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;
   background:repeating-conic-gradient(#cfcac2 0 25%,#ece8e1 0 50%) 50%/20px 20px;box-shadow:0 2px 12px rgba(0,0,0,.15)}
 #bgColor,#bgImg,#bgVelo{position:absolute;inset:0;pointer-events:none}
 #bgImg{background-size:cover;background-position:center}
