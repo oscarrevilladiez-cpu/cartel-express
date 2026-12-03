@@ -38,7 +38,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.4.0"
+VERSION = "3.5.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -202,6 +202,23 @@ def _fuente(ruta, tam):
 # ============================================================
 #  MODELO: proyectos, piezas y cajas
 # ============================================================
+EFECTOS = ["ninguna", "fundido", "deslizar_izq", "deslizar_der", "deslizar_arriba", "deslizar_abajo", "zoom", "pop", "barrido"]
+DURANTE = ["nada", "latido", "flotar", "zoom_lento"]
+ANIM_DEF = {"entra": 0.0, "sale": 999.0, "ent": "fundido", "ent_dur": 0.6, "sal": "ninguna", "sal_dur": 0.5, "durante": "nada"}
+KENBURNS = ["no", "acercar", "alejar", "izq", "der"]
+
+
+def limpiar_anim(a):
+    a = a if isinstance(a, dict) else {}
+    r = dict(ANIM_DEF)
+    for k in ("entra", "sale", "ent_dur", "sal_dur"):
+        r[k] = max(0.0, min(999.0, numero(a.get(k), ANIM_DEF[k])))
+    r["ent"] = a.get("ent") if a.get("ent") in EFECTOS else ANIM_DEF["ent"]
+    r["sal"] = a.get("sal") if a.get("sal") in EFECTOS else ANIM_DEF["sal"]
+    r["durante"] = a.get("durante") if a.get("durante") in DURANTE else "nada"
+    return r
+
+
 def caja_defecto(tipo="texto"):
     return {
         "id": nuevo_id()[:6], "tipo": tipo, "nombre": "Texto" if tipo == "texto" else "Imagen",
@@ -220,6 +237,7 @@ def caja_defecto(tipo="texto"):
         "relleno_color": "#000000", "relleno_op": 0, "radio": 0, "margen": 0,
         "marco": 0, "marco_color": "#FFFFFF",
         "opacidad": 100,
+        "anim": dict(ANIM_DEF),
     }
 
 
@@ -248,7 +266,16 @@ def cajas_iniciales():
     ]
 
 
-TIPOS_PIEZA = {"cartel": "🖼️ Cartel", "portada": "📸 Portada"}
+TIPOS_PIEZA = {"cartel": "🖼️ Cartel", "portada": "📸 Portada", "animacion": "🎬 Animación"}
+
+
+def cajas_animacion():
+    cs = cajas_iniciales()
+    pasos = [("zoom", 0.2), ("deslizar_abajo", 0.8), ("deslizar_izq", 1.4), ("deslizar_der", 1.8), ("fundido", 2.2), ("pop", 2.8)]
+    for c, (efecto, t) in zip(cs, pasos):
+        c["anim"] = dict(ANIM_DEF, ent=efecto, entra=t, ent_dur=0.7 if efecto != "pop" else 0.6)
+    cs[0]["anim"]["durante"] = "zoom_lento"
+    return cs
 
 
 def cajas_portada():
@@ -266,17 +293,22 @@ def fondo_defecto(tipo_pieza="cartel"):
     return {"tipo": "color", "color": "#000000" if tipo_pieza == "portada" else "#141414",
             "color2": "#E8552D", "color3": "", "angulo": 180,
             "opacidad": 0 if tipo_pieza == "portada" else 100,
-            "imagen": "", "oscurecer": 35, "desenfoque": 0}
+            "imagen": "", "oscurecer": 35, "desenfoque": 0, "kenburns": "acercar", "mov": False}
 
 
 def pieza_nueva(formato="v916", ancho=None, alto=None, nombre=None, tipo="cartel"):
     f = FORMATOS.get(formato, FORMATOS["v916"])
     tipo = tipo if tipo in TIPOS_PIEZA else "cartel"
-    return {"id": nuevo_id(), "tipo": tipo,
-            "nombre": nombre or (("Portada · " if tipo == "portada" else "") + f["nombre"]),
-            "formato": formato, "ancho": int(ancho or f["ancho"]), "alto": int(alto or f["alto"]),
-            "fondo": fondo_defecto(tipo),
-            "cajas": cajas_portada() if tipo == "portada" else cajas_iniciales(), "modificado": time.time()}
+    prefijo = {"portada": "Portada · ", "animacion": "Animación · "}.get(tipo, "")
+    p = {"id": nuevo_id(), "tipo": tipo, "nombre": nombre or (prefijo + f["nombre"]),
+         "formato": formato, "ancho": int(ancho or f["ancho"]), "alto": int(alto or f["alto"]),
+         "fondo": fondo_defecto(tipo),
+         "cajas": {"portada": cajas_portada, "animacion": cajas_animacion}.get(tipo, cajas_iniciales)(),
+         "duracion": 8, "musica": "", "musica_inicio": 0, "musica_fundido": 1.5, "musica_volumen": 100,
+         "modificado": time.time()}
+    if tipo == "animacion":
+        p["fondo"].update(tipo="degradado", color="#1B1464", color2="#E8552D", angulo=160, mov=True)
+    return p
 
 
 def normalizar_pieza(p):
@@ -287,6 +319,10 @@ def normalizar_pieza(p):
         fo["tipo"] = "imagen" if fo.get("imagen") else "color"
     for k, v in fondo_defecto(p["tipo"]).items():
         fo.setdefault(k, v)
+    for k, v in (("duracion", 8), ("musica", ""), ("musica_inicio", 0), ("musica_fundido", 1.5), ("musica_volumen", 100)):
+        p.setdefault(k, v)
+    for c in p.get("cajas", []):
+        c["anim"] = limpiar_anim(c.get("anim"))
     return p
 
 
@@ -302,7 +338,7 @@ def color_ok(c, defecto):
 def limpiar_caja(d):
     c = caja_defecto(d.get("tipo") if d.get("tipo") in ENUMS["tipo"] else "texto")
     for k, v in list(c.items()):
-        if k not in d:
+        if k not in d or k == "anim":
             continue
         x = d[k]
         if isinstance(v, bool):
@@ -324,6 +360,7 @@ def limpiar_caja(d):
     c["h"] = max(0.5, c["h"])
     c["tam"] = min(60, max(0.3, c["tam"]))
     c["interlineado"] = min(4, max(0.5, c["interlineado"]))
+    c["anim"] = limpiar_anim(d.get("anim"))
     return c
 
 
@@ -342,7 +379,14 @@ def limpiar_pieza(d, previa=None):
                   "opacidad": min(100, max(0, numero(fd.get("opacidad"), 100))),
                   "imagen": fd.get("imagen") if recurso_ok(fd.get("imagen")) else "",
                   "oscurecer": min(95, max(0, numero(fd.get("oscurecer"), 35))),
-                  "desenfoque": min(20, max(0, numero(fd.get("desenfoque"), 0)))}
+                  "desenfoque": min(20, max(0, numero(fd.get("desenfoque"), 0))),
+                  "kenburns": fd.get("kenburns") if fd.get("kenburns") in KENBURNS else "no",
+                  "mov": bool(fd.get("mov"))}
+    p["duracion"] = min(60, max(1, numero(d.get("duracion"), p.get("duracion", 8))))
+    p["musica"] = d.get("musica") if recurso_ok(d.get("musica")) else ""
+    p["musica_inicio"] = max(0, numero(d.get("musica_inicio"), 0))
+    p["musica_fundido"] = min(10, max(0, numero(d.get("musica_fundido"), 1.5)))
+    p["musica_volumen"] = min(200, max(0, numero(d.get("musica_volumen"), 100)))
     p["cajas"] = [limpiar_caja(c) for c in (d.get("cajas") or []) if isinstance(c, dict)][:80]
     p["modificado"] = time.time()
     return p
@@ -509,7 +553,24 @@ def mascara_redondeada(w, h, radio):
 
 
 def dibujar_caja(lienzo, c, valores, ejemplo):
-    Wc, Hc = lienzo.size
+    r = capa_de_caja(lienzo.size[0], lienzo.size[1], c, valores, ejemplo)
+    if r:
+        componer(lienzo, r[0], r[1], r[2])
+
+
+def componer(destino, capa, x, y):
+    """Pega una capa RGBA aunque se salga del lienzo por algún lado."""
+    x, y = int(round(x)), int(round(y))
+    W, H = destino.size
+    x0, y0, x1, y1 = max(0, x), max(0, y), min(W, x + capa.width), min(H, y + capa.height)
+    if x1 <= x0 or y1 <= y0:
+        return
+    trozo = capa if (x0, y0, x1, y1) == (x, y, x + capa.width, y + capa.height) else capa.crop((x0 - x, y0 - y, x1 - x, y1 - y))
+    destino.alpha_composite(trozo, (x0, y0))
+
+
+def capa_de_caja(Wc, Hc, c, valores, ejemplo):
+    """Dibuja una caja en su propia capa. Devuelve (capa, x, y, (bx, by, bw, bh)) o None."""
     base = min(Wc, Hc)
     bx, by = Wc * float(c["x"]) / 100, Hc * float(c["y"]) / 100
     bw, bh = max(1.0, Wc * float(c["w"]) / 100), max(1.0, Hc * float(c["h"]) / 100)
@@ -628,7 +689,7 @@ def dibujar_caja(lienzo, c, valores, ejemplo):
         movida = Image.new("RGBA", (rw, rh), (0, 0, 0, 0))
         movida.paste(sombra, (int(round(sx)), int(round(sy))))
         capa = Image.alpha_composite(movida, capa)
-    lienzo.alpha_composite(capa, (rx0, ry0))
+    return capa, rx0, ry0, (bx, by, bw, bh)
 
 
 def degradado(Wc, Hc, colores, angulo):
@@ -651,28 +712,183 @@ def degradado(Wc, Hc, colores, angulo):
     return cuadro.crop((izq, arr, izq + Wc, arr + Hc)).convert("RGBA")
 
 
-def renderizar(pieza, valores=None, escala=1.0, ejemplo=False):
-    """Dibuja la pieza. Devuelve imagen RGBA."""
-    valores = valores or {}
-    Wc = max(16, int(round(pieza["ancho"] * escala)))
-    Hc = max(16, int(round(pieza["alto"] * escala)))
-    fo = pieza["fondo"]
-    base = min(Wc, Hc)
+def fondo_color_o_degradado(fo, Wc, Hc, angulo=None):
     alfa = int(255 * float(fo["opacidad"]) / 100)
     if fo.get("tipo") == "degradado":
         colores = [fo["color"], fo["color2"]] + ([fo["color3"]] if fo.get("color3") else [])
-        lienzo = degradado(Wc, Hc, colores, float(fo.get("angulo", 180)))
+        lienzo = degradado(Wc, Hc, colores, float(fo.get("angulo", 180)) if angulo is None else angulo)
         lienzo.putalpha(alfa)
-    else:
-        lienzo = Image.new("RGBA", (Wc, Hc), rgb(fo["color"], "#141414") + (alfa,))
-    if fo.get("tipo") == "imagen" and fo["imagen"] and (RECURSOS / fo["imagen"]).exists():
-        img = ImageOps.exif_transpose(Image.open(RECURSOS / fo["imagen"])).convert("RGB")
-        img = ImageOps.fit(img, (Wc, Hc), Image.LANCZOS)
-        if float(fo["desenfoque"]) > 0:
-            img = img.filter(ImageFilter.GaussianBlur(base * float(fo["desenfoque"]) / 200))
-        lienzo = img.convert("RGBA")
-        if float(fo["oscurecer"]) > 0:
-            lienzo = Image.alpha_composite(lienzo, Image.new("RGBA", (Wc, Hc), (0, 0, 0, int(255 * float(fo["oscurecer"]) / 100))))
+        return lienzo
+    return Image.new("RGBA", (Wc, Hc), rgb(fo["color"], "#141414") + (alfa,))
+
+
+def imagen_de_fondo(fo, Wc, Hc, factor=1.0):
+    """Foto de fondo ya recortada, desenfocada y oscurecida (más grande si factor > 1, para el Ken Burns)."""
+    if not (fo.get("tipo") == "imagen" and fo["imagen"] and (RECURSOS / fo["imagen"]).exists()):
+        return None
+    w, h = int(round(Wc * factor)), int(round(Hc * factor))
+    img = ImageOps.exif_transpose(Image.open(RECURSOS / fo["imagen"])).convert("RGB")
+    img = ImageOps.fit(img, (w, h), Image.LANCZOS)
+    if float(fo["desenfoque"]) > 0:
+        img = img.filter(ImageFilter.GaussianBlur(min(Wc, Hc) * factor * float(fo["desenfoque"]) / 200))
+    img = img.convert("RGBA")
+    if float(fo["oscurecer"]) > 0:
+        img = Image.alpha_composite(img, Image.new("RGBA", (w, h), (0, 0, 0, int(255 * float(fo["oscurecer"]) / 100))))
+    return img
+
+
+ZOOM_KB = 1.15        # cuánto se acerca la foto en el efecto Ken Burns
+GIRO_DEGRADADO = 120  # grados que gira el degradado animado en toda la duración
+
+
+def ease_out(p):
+    return 1 - (1 - p) ** 3
+
+
+def ease_back(p):
+    return 1 + 2.70158 * (p - 1) ** 3 + 1.70158 * (p - 1) ** 2
+
+
+def estado_caja(a, t, dur):
+    """Cómo está una caja en el segundo t. Misma fórmula que el editor (JavaScript).
+    Devuelve opacidad, desplazamiento (en % del lienzo), escala y barrido (0-1), o None si no se ve."""
+    e0, s1 = float(a["entra"]), float(a["sale"])
+    hasta_final = s1 >= dur
+    if t < e0 or (not hasta_final and t >= s1):
+        return None
+    op, dx, dy, esc, barr = 1.0, 0.0, 0.0, 1.0, 1.0
+
+    def efecto(tipo, p):
+        nonlocal op, dx, dy, esc, barr
+        q = ease_out(p)
+        if tipo == "fundido":
+            op *= q
+        elif tipo == "deslizar_izq":
+            dx -= 20 * (1 - q); op *= q
+        elif tipo == "deslizar_der":
+            dx += 20 * (1 - q); op *= q
+        elif tipo == "deslizar_arriba":
+            dy -= 15 * (1 - q); op *= q
+        elif tipo == "deslizar_abajo":
+            dy += 15 * (1 - q); op *= q
+        elif tipo == "zoom":
+            esc *= 0.5 + 0.5 * q; op *= q
+        elif tipo == "pop":
+            esc *= max(0.0, ease_back(p)); op *= min(1.0, p * 3)
+        elif tipo == "barrido":
+            barr = q
+
+    ed, sd = float(a["ent_dur"]), float(a["sal_dur"])
+    if a["ent"] != "ninguna" and ed > 0 and t < e0 + ed:
+        efecto(a["ent"], (t - e0) / ed)
+    elif a["sal"] != "ninguna" and not hasta_final and sd > 0 and t > s1 - sd:
+        efecto(a["sal"], (s1 - t) / sd)
+    tt = t - e0
+    if a["durante"] == "latido":
+        esc *= 1 + 0.035 * math.sin(2 * math.pi * tt / 1.1)
+    elif a["durante"] == "flotar":
+        dy += 0.8 * math.sin(2 * math.pi * tt / 2.6)
+    elif a["durante"] == "zoom_lento":
+        fin = dur if hasta_final else s1
+        esc *= 1 + 0.08 * min(1.0, tt / max(0.1, fin - e0))
+    return op, dx, dy, esc, barr
+
+
+class Escena:
+    """Prepara una pieza animada una sola vez y luego dibuja cualquier fotograma rápido."""
+
+    def __init__(self, pieza, valores=None, escala=1.0, ejemplo=False):
+        self.p = pieza
+        self.W = max(16, int(round(pieza["ancho"] * escala)))
+        self.H = max(16, int(round(pieza["alto"] * escala)))
+        self.dur = float(pieza.get("duracion", 8))
+        fo = pieza["fondo"]
+        self.fo = fo
+        self.kb = fo.get("kenburns", "no") if fo.get("tipo") == "imagen" else "no"
+        self.foto = imagen_de_fondo(fo, self.W, self.H, ZOOM_KB if self.kb != "no" else 1.0)
+        self.mov = fo.get("tipo") == "degradado" and fo.get("mov")
+        self.base = None if self.mov else (self.foto if (self.foto is not None and self.kb == "no")
+                                          else fondo_color_o_degradado(fo, self.W, self.H))
+        self._grad = {}
+        self.capas = []
+        for c in pieza["cajas"]:
+            try:
+                r = capa_de_caja(self.W, self.H, c, valores or {}, ejemplo)
+            except Exception as e:
+                print("Caja con problemas:", c.get("nombre"), e)
+                r = None
+            if r:
+                self.capas.append((c, r))
+
+    def fondo(self, t):
+        if self.mov:
+            ang = round(float(self.fo.get("angulo", 180)) + GIRO_DEGRADADO * t / self.dur)
+            if ang not in self._grad:
+                self._grad[ang] = fondo_color_o_degradado(self.fo, self.W, self.H, ang)
+            return self._grad[ang].copy()
+        if self.foto is not None and self.kb != "no":
+            p = min(1.0, max(0.0, t / self.dur))
+            z, u = ZOOM_KB, 0.0
+            if self.kb == "acercar":
+                z = 1 + (ZOOM_KB - 1) * p
+            elif self.kb == "alejar":
+                z = ZOOM_KB - (ZOOM_KB - 1) * p
+            else:
+                a = (1 - 1 / z) / 2
+                u = -a + 2 * a * p if self.kb == "izq" else a - 2 * a * p
+            bw, bh = self.foto.size
+            cw, ch = bw / z, bh / z
+            cx = bw / 2 + u * bw
+            caja = (cx - cw / 2, (bh - ch) / 2, cx + cw / 2, (bh + ch) / 2)
+            return self.foto.resize((self.W, self.H), Image.BILINEAR, box=caja)
+        return self.base.copy()
+
+    def fotograma(self, t):
+        lienzo = self.fondo(t)
+        for c, (capa, rx, ry, (bx, by, bw, bh)) in self.capas:
+            e = estado_caja(c["anim"], t, self.dur)
+            if not e:
+                continue
+            op, dx, dy, esc, barr = e
+            if op <= 0.003 or esc <= 0.01:
+                continue
+            L = capa
+            if barr < 1:
+                visible = Image.new("RGBA", L.size, (0, 0, 0, 0))
+                x0, y0 = max(0, int(bx - rx)), max(0, int(by - ry))
+                x1, y1 = min(L.width, int(round(bx - rx + bw * barr))), min(L.height, int(round(by - ry + bh)))
+                if x1 <= x0 or y1 <= y0:
+                    continue
+                visible.paste(L.crop((x0, y0, x1, y1)), (x0, y0))
+                L = visible
+            x, y = rx, ry
+            if abs(esc - 1) > 0.001:
+                cx, cy = bx + bw / 2, by + bh / 2
+                L = L.resize((max(1, int(round(L.width * esc))), max(1, int(round(L.height * esc)))), Image.BILINEAR)
+                x, y = cx - (cx - rx) * esc, cy - (cy - ry) * esc
+            if op < 0.999:
+                L = L.copy()
+                L.putalpha(L.getchannel("A").point(lambda v: int(v * op)))
+            componer(lienzo, L, x + dx * self.W / 100, y + dy * self.H / 100)
+        return lienzo
+
+
+def instante_completo(pieza):
+    """Un momento en el que ya han entrado todas las cajas (para miniaturas y vistas previas)."""
+    dur = float(pieza.get("duracion", 8))
+    fin = max([float(c["anim"]["entra"]) + float(c["anim"]["ent_dur"]) for c in pieza["cajas"]] or [0])
+    return min(dur - 0.01, fin + 0.05)
+
+
+def renderizar(pieza, valores=None, escala=1.0, ejemplo=False, t=None):
+    """Dibuja la pieza. Devuelve imagen RGBA. En las animaciones, el instante t (o uno con todo visible)."""
+    valores = valores or {}
+    if pieza.get("tipo") == "animacion":
+        return Escena(pieza, valores, escala, ejemplo).fotograma(instante_completo(pieza) if t is None else float(t))
+    Wc = max(16, int(round(pieza["ancho"] * escala)))
+    Hc = max(16, int(round(pieza["alto"] * escala)))
+    fo = pieza["fondo"]
+    lienzo = imagen_de_fondo(fo, Wc, Hc) or fondo_color_o_degradado(fo, Wc, Hc)
     for c in pieza["cajas"]:
         try:
             dibujar_caja(lienzo, c, valores, ejemplo)
@@ -806,12 +1022,60 @@ def procesar(trabajo):
     png.unlink(missing_ok=True)
 
 
+FPS_ANIM = 30
+
+
+def procesar_animacion(trabajo):
+    """Dibuja la animación fotograma a fotograma y se la pasa a FFmpeg (con la música, si hay)."""
+    pieza = trabajo["pieza"]
+    esc = Escena(pieza, trabajo["valores"])
+    W, H = esc.W - esc.W % 2, esc.H - esc.H % 2
+    dur = esc.dur
+    n = max(1, int(round(dur * FPS_ANIM)))
+    salida = SALIDAS / trabajo["archivo"]
+    cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+           "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS_ANIM), "-i", "-"]
+    musica = RECURSOS / pieza["musica"] if pieza.get("musica") and recurso_ok(pieza["musica"]) else None
+    if musica:
+        fundido = min(float(pieza.get("musica_fundido", 1.5)), dur)
+        filtro_a = f"volume={float(pieza.get('musica_volumen', 100)) / 100:.2f}"
+        if fundido > 0:
+            filtro_a += f",afade=t=out:st={max(0, dur - fundido):.3f}:d={fundido:.3f}"
+        cmd += ["-ss", f"{float(pieza.get('musica_inicio', 0)):.3f}", "-i", str(musica),
+                "-map", "0:v", "-map", "1:a", "-af", filtro_a, "-c:a", "aac", "-b:a", "192k"]
+    cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(CALIDAD_CRF), "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart", "-t", f"{dur:.3f}", str(salida)]
+    log = TEMP / f"{trabajo['id']}.log"
+    with open(log, "w", encoding="utf-8", errors="ignore") as flog:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=flog, **SIN_VENTANA)
+        try:
+            for i in range(n):
+                im = esc.fotograma(i / FPS_ANIM)
+                fondo = Image.new("RGB", im.size, (0, 0, 0))
+                fondo.paste(im, mask=im.getchannel("A"))
+                if fondo.size != (W, H):
+                    fondo = fondo.crop((0, 0, W, H))
+                proc.stdin.write(fondo.tobytes())
+                trabajo["progreso"] = max(2, min(99, int((i + 1) / n * 100)))
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+        proc.wait()
+    if proc.returncode != 0:
+        try:
+            txt = log.read_text("utf-8", errors="ignore").strip().splitlines()[-3:]
+        except Exception:
+            txt = []
+        raise RuntimeError(" | ".join(txt) or "FFmpeg ha fallado.")
+    log.unlink(missing_ok=True)
+
+
 def trabajador():
     while True:
         trabajo = COLA.get()
         trabajo["estado"] = "procesando"
         try:
-            procesar(trabajo)
+            (procesar_animacion if trabajo.get("modo") == "animacion" else procesar)(trabajo)
             trabajo["drive"] = copiar_a_drive(SALIDAS / trabajo["archivo"], trabajo.get("proyecto", ""))
             trabajo["estado"], trabajo["progreso"] = "listo", 100
         except Exception as e:
@@ -1116,7 +1380,8 @@ def pieza_guardar(pid, tid):
 def pieza_previa(pid, tid):
     t = limpiar_pieza(request.get_json(force=True, silent=True) or {}, buscar_pieza(cargar_proyecto(pid), tid))
     esc = min(1.0, 1400 / max(t["ancho"], t["alto"]))
-    return enviar_imagen(renderizar(t, {}, esc, ejemplo=True))
+    instante = request.args.get("t")
+    return enviar_imagen(renderizar(t, {}, esc, ejemplo=True, t=float(instante) if instante else None))
 
 
 @app.get("/p/<pid>/t/<tid>/mini.png")
@@ -1129,7 +1394,7 @@ def pieza_mini(pid, tid):
 def pieza_usar(pid, tid):
     pr = cargar_proyecto(pid)
     t = buscar_pieza(pr, tid)
-    plantilla = HTML_PORTADA if t.get("tipo") == "portada" else HTML_USAR
+    plantilla = {"portada": HTML_PORTADA, "animacion": HTML_ANIM_USAR}.get(t.get("tipo"), HTML_USAR)
     return pagina(t["nombre"], "proyectos", render_template_string(plantilla, pr=pr, t=t))
 
 
@@ -1151,6 +1416,51 @@ def filas_de(formulario):
         filas = []
     filas = [f for f in filas if isinstance(f, dict)]
     return filas or [{}]
+
+
+@app.post("/p/<pid>/t/<tid>/fotograma")
+def pieza_fotograma(pid, tid):
+    """Animaciones: vista previa o exportación de la foto de un instante."""
+    pr = cargar_proyecto(pid)
+    t = buscar_pieza(pr, tid)
+    instante = min(float(t.get("duracion", 8)) - 0.001, max(0.0, numero(request.form.get("t"), 0)))
+    if request.form.get("guardar") != "1":
+        try:
+            valores = json.loads(request.form.get("valores") or "{}")
+        except Exception:
+            valores = {}
+        esc = min(1.0, 1000 / max(t["ancho"], t["alto"]))
+        return enviar_imagen(renderizar(t, valores, esc, t=instante))
+    ext = ".png" if request.form.get("tipo") == "png" else ".jpg"
+    archivos = []
+    for valores in filas_de(request.form)[:30]:
+        im = renderizar(t, valores, t=instante)
+        nombre = nombre_salida(t["nombre"], valores, t, ext)
+        if ext == ".jpg":
+            fondo = Image.new("RGB", im.size, (0, 0, 0))
+            fondo.paste(im, mask=im.getchannel("A"))
+            fondo.save(SALIDAS / nombre, quality=CALIDAD_JPG)
+        else:
+            im.save(SALIDAS / nombre)
+        archivos.append({"archivo": nombre, "etiqueta": etiqueta_valores(valores, t),
+                         "drive": copiar_a_drive(SALIDAS / nombre, pr["nombre"])})
+    return jsonify(archivos=archivos)
+
+
+@app.post("/p/<pid>/t/<tid>/animar")
+def pieza_animar(pid, tid):
+    pr = cargar_proyecto(pid)
+    t = buscar_pieza(pr, tid)
+    ids = []
+    for valores in filas_de(request.form)[:30]:
+        tid2 = nuevo_id()
+        TRABAJOS[tid2] = {"id": tid2, "estado": "en cola", "progreso": 0, "error": "", "modo": "animacion",
+                          "pieza": copy.deepcopy(t), "valores": {k: str(v) for k, v in valores.items()},
+                          "etiqueta": etiqueta_valores(valores, t), "proyecto": pr["nombre"], "drive": False,
+                          "archivo": nombre_salida(t["nombre"], valores, t, ".mp4")}
+        COLA.put(TRABAJOS[tid2])
+        ids.append(tid2)
+    return jsonify(trabajos=ids)
 
 
 @app.post("/p/<pid>/t/<tid>/portada")
@@ -1262,6 +1572,23 @@ def api_subir():
         ruta.unlink(missing_ok=True)
         return jsonify(error="No puedo leer esa imagen."), 400
     return jsonify(archivo=ruta.name)
+
+
+@app.post("/api/subir_audio")
+def api_subir_audio():
+    ruta = guardar_subida(request.files.get("archivo"), RECURSOS, nuevo_id(), {".mp3", ".m4a", ".aac", ".wav", ".ogg", ".opus"})
+    if not ruta:
+        return jsonify(error="Usa un audio MP3, M4A, WAV u OGG."), 400
+    try:
+        r = subprocess.run([FFPROBE, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(ruta)],
+                           capture_output=True, text=True, timeout=60, **SIN_VENTANA)
+        duracion = float(r.stdout.strip() or 0)
+    except Exception:
+        duracion = 0
+    if duracion <= 0:
+        ruta.unlink(missing_ok=True)
+        return jsonify(error="No puedo leer ese audio."), 400
+    return jsonify(archivo=ruta.name, duracion=duracion)
 
 
 @app.get("/recurso/<path:nombre>")
@@ -1715,11 +2042,12 @@ HTML_PROYECTO = r"""
   <label style="margin-top:0">¿Qué quieres crear?</label>
   <div class="seg" id="segTipoPieza">
     <button type="button" data-v="cartel" class="on">🖼️ Cartel</button>
-    <button type="button" data-v="portada">📸 Portada de reel</button>
+    <button type="button" data-v="portada">📸 Portada</button>
+    <button type="button" data-v="animacion">🎬 Animación</button>
   </div>
   <input type="hidden" name="tipo" id="tipoPieza" value="cartel">
   <p class="nota" id="explTipo">Diseño estático: se exporta como imagen o se añade a un vídeo.</p>
-  <p class="nota">🎬 Animación y 🔚 Cierre animado: llegan en la próxima actualización.</p>
+  <p class="nota">🔚 Cierre animado (animación al final de tu vídeo): en la próxima actualización.</p>
   <label>Formato</label>
   <select name="formato" id="selFormato" onchange="document.getElementById('medidas').style.display=this.value==='custom'?'grid':'none'">
     {% for k, f in formatos.items() %}<option value="{{ k }}">{{ f.nombre }}{% if k != 'custom' %} · {{ f.ancho }}×{{ f.alto }}{% endif %}</option>{% endfor %}
@@ -1734,10 +2062,11 @@ HTML_PROYECTO = r"""
 document.querySelectorAll('#segTipoPieza button').forEach(b => b.onclick = () => {
   document.querySelectorAll('#segTipoPieza button').forEach(x => x.classList.toggle('on', x === b));
   document.getElementById('tipoPieza').value = b.dataset.v;
-  document.getElementById('explTipo').textContent = b.dataset.v === 'portada'
-    ? 'Plantilla (textos, marcos, bandas…) que va encima de un fotograma de tu vídeo. Se exporta como imagen de portada.'
-    : 'Diseño estático: se exporta como imagen o se añade a un vídeo.';
-  if(b.dataset.v === 'portada'){ const s = document.getElementById('selFormato'); s.value = 'v916'; s.onchange(); }
+  document.getElementById('explTipo').textContent = {
+    portada: 'Plantilla (textos, marcos, bandas…) que va encima de un fotograma de tu vídeo. Se exporta como imagen de portada.',
+    animacion: 'Vídeo con textos e imágenes que entran y salen animados, fondo en movimiento y música. Se exporta como MP4 o foto.',
+    cartel: 'Diseño estático: se exporta como imagen o se añade a un vídeo.'}[b.dataset.v];
+  if(b.dataset.v !== 'cartel'){ const s = document.getElementById('selFormato'); s.value = 'v916'; s.onchange(); }
 });
 </script>
 
@@ -2122,6 +2451,121 @@ pintar(); anadirFila(); refrescarCapa();
 """
 
 
+HTML_ANIM_USAR = r"""
+<div style="display:flex;align-items:center;gap:8px;margin:4px 0 8px">
+  <a class="btn mini borde" href="/p/{{ pr.id }}">←</a>
+  <h1 style="margin:0;font-size:19px">{{ t.nombre }}</h1>
+  <a class="btn mini borde" href="/p/{{ pr.id }}/t/{{ t.id }}/editar" style="margin-left:auto">✏️</a>
+</div>
+<p class="nota">{{ pr.nombre }} · {{ t.ancho }}×{{ t.alto }} · {{ t.duracion }} s{% if t.musica %} · 🎵 con música{% endif %}</p>
+
+<h2>Datos</h2>
+<div id="filas"></div>
+<button class="btn borde" style="width:100%" type="button" onclick="anadirFila()">＋ Otra versión (un vídeo por cada una)</button>
+
+<h2>Vídeo</h2>
+<div class="carta">
+  <p class="nota" style="margin-top:0">Se genera en el servidor. Un vídeo de {{ t.duracion }} s tarda más o menos lo mismo o un poco más.</p>
+  <button class="btn grande" type="button" id="bVideo" onclick="generarVideo()">🎬 Generar vídeo MP4</button>
+  <div id="resVideo"></div>
+</div>
+
+<h2>Foto de un instante (portada)</h2>
+<div class="carta">
+  <img id="previa" alt="" style="display:block;max-width:100%;max-height:55vh;margin:0 auto;border-radius:8px;background:repeating-conic-gradient(#e8e4dd 0 25%,#f6f3ee 0 50%) 50%/16px 16px">
+  <div style="display:flex;gap:8px;align-items:center;margin-top:10px">
+    <input type="range" id="barra" min="0" max="{{ t.duracion }}" step="0.05" style="flex:1">
+    <span class="chip" id="instante">0,0 s</span>
+  </div>
+  <label>Formato</label>
+  <div class="seg" id="segTipo"><button type="button" data-v="jpg" class="on">JPG</button><button type="button" data-v="png">PNG</button></div>
+  <button class="btn" style="width:100%;margin-top:12px" type="button" onclick="exportarFoto()">📸 Exportar esta foto</button>
+  <div id="resFoto"></div>
+</div>
+
+<script>const T = {{ t|tojson }}; const URLP = '/p/{{ pr.id }}/t/{{ t.id }}';</script>
+<script>{% raw %}
+const $ = id => document.getElementById(id);
+const campos = T.cajas.filter(c => c.tipo === 'texto' && c.campo !== 'fijo');
+let tipo = 'jpg';
+document.querySelectorAll('#segTipo button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#segTipo button').forEach(x => x.classList.toggle('on', x === b)); tipo = b.dataset.v; });
+
+function renumerar(){ const t = document.querySelectorAll('#filas .fila-datos');
+  t.forEach((c, i) => { c.querySelector('.num').textContent = t.length > 1 ? 'Versión ' + (i+1) : 'Datos';
+    c.querySelector('.x').style.visibility = t.length > 1 ? 'visible' : 'hidden'; }); }
+function anadirFila(){
+  const ant = document.querySelector('#filas .fila-datos:last-child');
+  const n = document.createElement('div'); n.className = 'carta fila-datos'; n.style.borderLeft = '4px solid var(--acento)';
+  n.innerHTML = '<div style="display:flex;justify-content:space-between;font-weight:700"><span class="num"></span><button type="button" class="x" style="background:none;border:0;font-size:24px;color:var(--suave)">×</button></div>';
+  if(!campos.length) n.insertAdjacentHTML('beforeend', '<p class="nota">Esta animación no tiene campos para rellenar: todo es fijo.</p>');
+  campos.forEach(c => {
+    const l = document.createElement('label'); l.textContent = c.nombre || 'Texto';
+    let i;
+    if(c.campo === 'fecha'){ i = document.createElement('input'); i.type = 'date'; }
+    else if(c.campo === 'hora'){ i = document.createElement('input'); i.type = 'time'; }
+    else { i = document.createElement('textarea'); i.rows = 1; i.style.minHeight = '44px'; i.placeholder = c.texto || ''; }
+    i.dataset.k = c.id;
+    if(ant && c.campo !== 'fecha'){ const a = ant.querySelector(`[data-k="${c.id}"]`); if(a) i.value = a.value; }
+    else if(!ant && c.campo === 'texto') i.value = c.texto || '';
+    i.addEventListener('input', pedirPrevia);
+    n.append(l, i);
+  });
+  n.querySelector('.x').onclick = () => { n.remove(); renumerar(); pedirPrevia(); };
+  $('filas').appendChild(n); renumerar();
+}
+function filas(){ return [...document.querySelectorAll('#filas .fila-datos')].map(f => {
+  const o = {}; f.querySelectorAll('[data-k]').forEach(i => o[i.dataset.k] = i.value); return o; }); }
+
+let _p = null;
+function pedirPrevia(){ clearTimeout(_p); _p = setTimeout(async () => {
+  const fd = new FormData(); fd.append('valores', JSON.stringify(filas()[0] || {})); fd.append('t', $('barra').value);
+  const r = await fetch(URLP + '/fotograma', {method: 'POST', body: fd}); if(!r.ok) return;
+  const img = $('previa'), viejo = img.src; img.src = URL.createObjectURL(await r.blob());
+  if(viejo.startsWith('blob:')) URL.revokeObjectURL(viejo);
+}, 350); }
+$('barra').oninput = () => { $('instante').textContent = parseFloat($('barra').value).toFixed(1).replace('.', ',') + ' s'; pedirPrevia(); };
+
+async function exportarFoto(){
+  avisar('Generando…');
+  const fd = new FormData(); fd.append('guardar', '1'); fd.append('t', $('barra').value); fd.append('tipo', tipo); fd.append('filas', JSON.stringify(filas()));
+  const r = await fetch(URLP + '/fotograma', {method: 'POST', body: fd}); const j = await r.json().catch(() => ({}));
+  if(!r.ok){ alert(j.error || 'No se pudo exportar'); return; }
+  $('resFoto').innerHTML = j.archivos.map(a => `<div style="margin-top:14px"><b style="font-size:14px">${a.etiqueta}</b>
+    <img src="/ver/${a.archivo}" style="max-width:100%;max-height:50vh;display:block;margin-top:6px;border-radius:8px" alt="">
+    <div class="acciones"><a class="btn mini" href="/descargar/${a.archivo}">⬇️ Descargar</a>${a.drive ? '<span class="chip">☁️ Copiada a Drive</span>' : ''}</div></div>`).join('');
+}
+async function generarVideo(){
+  const btn = $('bVideo'); btn.disabled = true;
+  const fd = new FormData(); fd.append('filas', JSON.stringify(filas()));
+  const r = await fetch(URLP + '/animar', {method: 'POST', body: fd}); const j = await r.json().catch(() => ({}));
+  btn.disabled = false;
+  if(!r.ok){ alert(j.error || 'No se pudo empezar'); return; }
+  $('resVideo').innerHTML = j.trabajos.map(id => `<div id="t_${id}" style="margin-top:14px"><b class="et">En cola…</b><div class="estado">Esperando</div><div class="barra"><b></b></div></div>`).join('');
+  vigilar(j.trabajos);
+}
+function vigilar(ids){
+  const pend = new Set(ids);
+  const t = setInterval(async () => {
+    let d = []; try{ d = await (await fetch('/api/estado?ids=' + [...pend].join(','))).json(); }catch(e){ return; }
+    d.forEach(x => { const c = $('t_' + x.id); if(!c) return;
+      c.querySelector('.et').textContent = x.etiqueta; const e = c.querySelector('.estado');
+      if(x.estado === 'listo'){ pend.delete(x.id); e.textContent = '✅ Listo'; e.className = 'estado ok'; c.querySelector('.barra').remove();
+        c.insertAdjacentHTML('beforeend', `<video class="res" src="/ver/${x.archivo}" controls playsinline preload="metadata"></video>
+          <div class="acciones"><a class="btn" href="/descargar/${x.archivo}">⬇️ Descargar vídeo</a>${x.drive ? '<span class="chip">☁️ Copiado a Drive</span>' : ''}</div>`); }
+      else if(x.estado === 'error'){ pend.delete(x.id); e.textContent = '❌ ' + x.error; e.className = 'estado mal'; }
+      else { e.textContent = x.estado === 'en cola' ? 'En cola…' : `Generando… ${x.progreso}%`; c.querySelector('.barra b').style.width = x.progreso + '%'; }
+    });
+    if(!pend.size) clearInterval(t);
+  }, 1500);
+}
+const tCompleto = Math.min(T.duracion - 0.05, Math.max(0, ...T.cajas.map(c => +c.anim.entra + +c.anim.ent_dur)) + 0.05);
+$('barra').value = tCompleto; $('instante').textContent = tCompleto.toFixed(1).replace('.', ',') + ' s';
+anadirFila(); pedirPrevia();
+{% endraw %}</script>
+"""
+
+
 HTML_EDITOR = r"""
 <style>
 main{padding-top:8px}
@@ -2164,6 +2608,19 @@ main{padding-top:8px}
 .bloque{border-top:1px solid var(--linea);margin-top:14px;padding-top:4px}
 .bloque > b{display:block;margin-top:8px;font-size:14px}
 #real{display:none;max-width:100%;max-height:70vh;margin:10px auto 0;border-radius:6px;box-shadow:0 2px 10px rgba(0,0,0,.2)}
+.transporte{display:flex;gap:8px;align-items:center;margin-top:10px}
+.transporte input{flex:1}
+.transporte .btn{width:52px;padding:10px 0;font-size:18px}
+.linea{padding:8px 10px;margin:8px 0 0}
+.linea .fl{display:flex;align-items:center;gap:8px;height:26px}
+.linea .nm{width:92px;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;color:var(--suave)}
+.linea .fl.on .nm{color:var(--acento)}
+.linea .pista{position:relative;flex:1;height:14px;background:#F1EEE9;border-radius:7px;cursor:pointer}
+.linea .bar{position:absolute;top:0;bottom:0;background:#CFC9C0;border-radius:7px}
+.linea .fl.on .bar{background:var(--acento)}
+.linea .bar i{position:absolute;top:0;bottom:0;background:rgba(0,0,0,.18)}
+.linea .cab{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--tinta);pointer-events:none}
+#esc.pausa .el.fuera{opacity:.18!important;outline:1px dashed rgba(255,255,255,.7)}
 </style>
 
 <div class="cab">
@@ -2179,12 +2636,22 @@ main{padding-top:8px}
   <button class="btn mini borde" type="button" id="bGuias" onclick="alternarGuias()">📐 Guías</button>
   <button class="btn mini borde" type="button" onclick="deshacer()">↶ Deshacer</button>
   <button class="btn mini borde" type="button" onclick="verReal()">👁️ Real</button>
+  {% if t.tipo == 'animacion' %}<button class="btn mini borde" type="button" onclick="panelMusica()">🎵 Música</button>{% endif %}
 </div>
 <div id="zona"><div id="esc" class="editando">
   <div id="bgPruebaCaja"></div><div id="bgColor"></div><div id="bgImg"></div><div id="bgVelo"></div>
   <div class="guias" id="guias"></div>
   <div class="guia" id="guiaV"></div><div class="guia" id="guiaH"></div>
 </div></div>
+{% if t.tipo == 'animacion' %}
+<div class="transporte">
+  <button class="btn" type="button" id="bPlay" onclick="reproducir()">▶</button>
+  <input type="range" id="barraT" min="0" step="0.01" value="0">
+  <span class="chip" id="tiempoT">0,0 s</span>
+</div>
+<div class="carta linea" id="linea"></div>
+<audio id="audioPrevia" preload="auto"></audio>
+{% endif %}
 <div class="capas" id="capas"></div>
 <img id="real" alt="">
 
@@ -2200,6 +2667,7 @@ let T = {{ t|tojson }};
 const FUENTES = {{ fuentes|tojson }};
 const URLP = '/p/{{ pr.id }}/t/{{ t.id }}';
 const ES_PORTADA = {{ 'true' if t.tipo == 'portada' else 'false' }};
+const ES_ANIM = {{ 'true' if t.tipo == 'animacion' else 'false' }};
 </script>
 <script>{% raw %}
 const $ = id => document.getElementById(id);
@@ -2207,12 +2675,102 @@ const esc = $('esc');
 const DIAS = ['lunes','martes','miércoles','jueves','viernes','sábado','domingo'];
 const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
 let sel = null, pestana = 'texto', sucio = false, verGuias = guiasActivas();
+let tiempo = 0, reproduciendo = false;
+const ZOOM_KB = 1.15, GIRO = 120;
+const easeOut = p => 1 - Math.pow(1 - p, 3);
+const easeBack = p => 1 + 2.70158 * Math.pow(p - 1, 3) + 1.70158 * Math.pow(p - 1, 2);
+function estadoCaja(a, t, dur){
+  const e0 = +a.entra, s1 = +a.sale, final = s1 >= dur;
+  if(t < e0 || (!final && t >= s1)) return null;
+  const r = {op: 1, dx: 0, dy: 0, s: 1, w: 1};
+  const ef = (tipo, p) => { const q = easeOut(p);
+    if(tipo === 'fundido') r.op *= q;
+    else if(tipo === 'deslizar_izq'){ r.dx -= 20 * (1 - q); r.op *= q; }
+    else if(tipo === 'deslizar_der'){ r.dx += 20 * (1 - q); r.op *= q; }
+    else if(tipo === 'deslizar_arriba'){ r.dy -= 15 * (1 - q); r.op *= q; }
+    else if(tipo === 'deslizar_abajo'){ r.dy += 15 * (1 - q); r.op *= q; }
+    else if(tipo === 'zoom'){ r.s *= 0.5 + 0.5 * q; r.op *= q; }
+    else if(tipo === 'pop'){ r.s *= Math.max(0, easeBack(p)); r.op *= Math.min(1, p * 3); }
+    else if(tipo === 'barrido') r.w = q; };
+  const ed = +a.ent_dur, sd = +a.sal_dur;
+  if(a.ent !== 'ninguna' && ed > 0 && t < e0 + ed) ef(a.ent, (t - e0) / ed);
+  else if(a.sal !== 'ninguna' && !final && sd > 0 && t > s1 - sd) ef(a.sal, (s1 - t) / sd);
+  const tt = t - e0;
+  if(a.durante === 'latido') r.s *= 1 + 0.035 * Math.sin(2 * Math.PI * tt / 1.1);
+  else if(a.durante === 'flotar') r.dy += 0.8 * Math.sin(2 * Math.PI * tt / 2.6);
+  else if(a.durante === 'zoom_lento') r.s *= 1 + 0.08 * Math.min(1, tt / Math.max(0.1, (final ? dur : s1) - e0));
+  return r;
+}
+function aplicarTiempo(){
+  if(!ES_ANIM) return;
+  const Ws = esc.clientWidth, Hs = esc.clientHeight, dur = +T.duracion, fo = T.fondo;
+  esc.classList.toggle('pausa', !reproduciendo);
+  if(fo.tipo === 'degradado' && fo.mov) $('bgColor').style.background = fondoCSS(fo, +fo.angulo + GIRO * tiempo / dur);
+  const bi = $('bgImg');
+  if(fo.tipo === 'imagen' && fo.imagen && fo.kenburns && fo.kenburns !== 'no'){
+    const p = Math.min(1, Math.max(0, tiempo / dur)); let z = ZOOM_KB, u = 0;
+    if(fo.kenburns === 'acercar') z = 1 + (ZOOM_KB - 1) * p;
+    else if(fo.kenburns === 'alejar') z = ZOOM_KB - (ZOOM_KB - 1) * p;
+    else { const a = (1 - 1 / z) / 2; u = fo.kenburns === 'izq' ? -a + 2 * a * p : a - 2 * a * p; }
+    bi.style.transform = `translate(${-u * z * Ws}px, 0) scale(${z})`;
+  } else bi.style.transform = '';
+  esc.querySelectorAll('.el').forEach(d => {
+    const c = T.cajas.find(x => x.id === d.dataset.id); if(!c) return;
+    const e = estadoCaja(c.anim, tiempo, dur);
+    d.classList.toggle('fuera', !e);
+    if(!e){ d.style.opacity = reproduciendo ? 0 : ''; d.style.transform = ''; d.style.clipPath = ''; return; }
+    d.style.opacity = c.opacidad / 100 * e.op;
+    d.style.transform = `translate(${e.dx * Ws / 100}px, ${e.dy * Hs / 100}px) scale(${e.s})`;
+    d.style.clipPath = e.w < 1 ? `inset(0 ${(1 - e.w) * 100}% 0 0)` : '';
+  });
+  $('barraT').value = tiempo; $('tiempoT').textContent = tiempo.toFixed(1).replace('.', ',') + ' s';
+  pintarLinea();
+}
+function pintarLinea(){
+  const dur = +T.duracion, cont = $('linea'); if(!cont) return;
+  cont.innerHTML = T.cajas.map(c => { const a = c.anim, ini = Math.min(dur, a.entra), fin = Math.min(dur, a.sale);
+    const ent = Math.min(a.ent_dur, fin - ini), sal = a.sale < dur && a.sal !== 'ninguna' ? Math.min(a.sal_dur, fin - ini) : 0;
+    return `<div class="fl ${c.id === sel ? 'on' : ''}" data-id="${c.id}"><span class="nm">${c.nombre || 'Caja'}</span>
+      <div class="pista"><div class="bar" style="left:${ini / dur * 100}%;width:${Math.max(0.5, (fin - ini) / dur * 100)}%">
+        ${a.ent !== 'ninguna' ? `<i style="left:0;width:${ent / Math.max(0.01, fin - ini) * 100}%"></i>` : ''}
+        ${sal ? `<i style="right:0;width:${sal / Math.max(0.01, fin - ini) * 100}%"></i>` : ''}</div>
+        <div class="cab" style="left:${tiempo / dur * 100}%"></div></div></div>`; }).join('');
+  cont.querySelectorAll('.fl').forEach(f => {
+    f.querySelector('.nm').onclick = () => elegir(f.dataset.id);
+    f.querySelector('.pista').onclick = ev => { const r = ev.currentTarget.getBoundingClientRect();
+      parar(); tiempo = Math.min(dur, Math.max(0, (ev.clientX - r.left) / r.width * dur)); aplicarTiempo(); };
+  });
+}
+let _raf = null, _t0 = 0, _tIni = 0;
+function reproducir(){
+  if(reproduciendo){ parar(); return; }
+  if(tiempo >= T.duracion - 0.05) tiempo = 0;
+  reproduciendo = true; $('bPlay').textContent = '⏸'; _t0 = performance.now(); _tIni = tiempo;
+  const au = $('audioPrevia');
+  if(T.musica){ au.src.endsWith(T.musica) || (au.src = '/recurso/' + T.musica);
+    au.currentTime = +T.musica_inicio + tiempo; au.volume = Math.min(1, T.musica_volumen / 100); au.play().catch(() => {}); }
+  const paso = ahora => {
+    if(!reproduciendo) return;
+    tiempo = _tIni + (ahora - _t0) / 1000;
+    if(tiempo >= T.duracion){ tiempo = T.duracion - 0.001; aplicarTiempo(); parar(); return; }
+    if(T.musica){ const f = +T.musica_fundido, quedan = T.duracion - tiempo;
+      au.volume = Math.min(1, T.musica_volumen / 100) * (f > 0 ? Math.min(1, quedan / f) : 1); }
+    aplicarTiempo(); _raf = requestAnimationFrame(paso);
+  };
+  _raf = requestAnimationFrame(paso);
+}
+function parar(){
+  reproduciendo = false; cancelAnimationFrame(_raf);
+  const b = $('bPlay'); if(b) b.textContent = '▶';
+  const au = $('audioPrevia'); if(au) au.pause();
+  if(ES_ANIM) aplicarTiempo();
+}
 function alternarGuias(){ verGuias = guiasActivas(!verGuias); dibujar(); }
-function fondoCSS(fo){
+function fondoCSS(fo, angulo){
   const a = fo.opacidad / 100;
   if(fo.tipo === 'degradado'){
     const cols = [fo.color, fo.color2].concat(fo.color3 ? [fo.color3] : []).map(c => rgba(c, a));
-    return `linear-gradient(${fo.angulo}deg, ${cols.join(', ')})`;
+    return `linear-gradient(${angulo === undefined ? fo.angulo : angulo}deg, ${cols.join(', ')})`;
   }
   return rgba(fo.color, a);
 }
@@ -2310,6 +2868,7 @@ function dibujar(){
     arrastrable(d, c);
   });
   pintarCapas();
+  aplicarTiempo();
 }
 
 function arrastrable(d, c){
@@ -2403,8 +2962,8 @@ function pintarPanel(){
   const c = T.cajas.find(x => x.id === sel);
   if(!c) return panelFondo(pn);
   const img = c.tipo === 'imagen';
-  const tabs = img ? [['imagen', 'Imagen'], ['estilo', 'Estilo'], ['posicion', 'Posición']]
-                   : [['texto', 'Texto'], ['estilo', 'Estilo'], ['posicion', 'Posición']];
+  const tabs = (img ? [['imagen', 'Imagen'], ['estilo', 'Estilo'], ['posicion', 'Posición']]
+                    : [['texto', 'Texto'], ['estilo', 'Estilo'], ['posicion', 'Posición']]).concat(ES_ANIM ? [['anim', '🎬']] : []);
   if(!tabs.find(t => t[0] === pestana)) pestana = tabs[0][0];
   let h = `<div class="pestanas">${tabs.map(([k, n]) => `<button type="button" data-tab="${k}" class="${pestana === k ? 'on' : ''}">${n}</button>`).join('')}</div>`;
 
@@ -2451,6 +3010,20 @@ function pintarPanel(){
       fila(campoHTML({k: 'relleno_color', l: 'Color', t: 'color'}), campoHTML({k: 'relleno_op', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'})) +
       fila(campoHTML({k: 'radio', l: 'Esquinas redondas', t: 'range', min: 0, max: 15, step: 0.25}), campoHTML({k: 'margen', l: 'Margen interior', t: 'range', min: 0, max: 10, step: 0.25})) + `</div>`;
   }
+  if(pestana === 'anim'){
+    const a = c.anim, dur = +T.duracion;
+    const ops = [['ninguna', 'Ninguno'], ['fundido', 'Fundido'], ['deslizar_izq', '⬅ Deslizar (izquierda)'], ['deslizar_der', '➡ Deslizar (derecha)'],
+                 ['deslizar_arriba', '⬆ Deslizar (arriba)'], ['deslizar_abajo', '⬇ Deslizar (abajo)'], ['zoom', '🔍 Zoom'], ['pop', '💥 Pop con rebote'], ['barrido', '▶ Barrido']];
+    h += `<b style="font-size:15px">Cuándo aparece</b>`;
+    h += fila(campoHTML({k: 'entra', l: 'Entra en el segundo', t: 'num', step: 0.1}), `<label>Sale en el segundo</label>
+      <div style="display:flex;gap:6px;align-items:center"><input type="number" data-k="sale" step="0.1" ${a.sale >= dur ? 'disabled placeholder="al final"' : ''}></div>`);
+    h += `<label class="check"><input type="checkbox" id="hastaFinal" ${a.sale >= dur ? 'checked' : ''}> Se queda hasta el final</label>`;
+    h += `<div class="acciones"><button class="btn mini borde" type="button" id="entraAqui">⏱ Que entre en ${tiempo.toFixed(1).replace('.', ',')} s</button></div>`;
+    h += `<div class="bloque"><b>Entrada</b>` + fila(campoHTML({k: 'ent', l: 'Efecto', t: 'select', o: ops}), campoHTML({k: 'ent_dur', l: 'Duración (s)', t: 'num', step: 0.1})) + `</div>`;
+    if(a.sale < dur) h += `<div class="bloque"><b>Salida</b>` + fila(campoHTML({k: 'sal', l: 'Efecto', t: 'select', o: ops}), campoHTML({k: 'sal_dur', l: 'Duración (s)', t: 'num', step: 0.1})) + `</div>`;
+    h += `<div class="bloque"><b>Mientras está</b>` + campoHTML({k: 'durante', l: '', t: 'select', o: [['nada', 'Quieta'], ['latido', '💓 Latido suave'], ['flotar', '🎈 Flotar'], ['zoom_lento', '🔎 Zoom lento']]}) + `</div>`;
+    h += `<div class="acciones"><button class="btn mini claro" type="button" id="verCaja">▶ Ver su entrada</button></div>`;
+  }
   if(pestana === 'posicion'){
     h += `<label>Colocar la caja en el lienzo</label><div class="pos9">${[0,1,2].map(r => [0,1,2].map(col => `<button type="button" data-p="${col},${r}">${['↖','↑','↗','←','•','→','↙','↓','↘'][r*3+col]}</button>`).join('')).join('')}</div>`;
     h += `<p class="nota">Deja un margen del 5% con el borde.</p>`;
@@ -2465,7 +3038,15 @@ function pintarPanel(){
     <button class="btn mini borde" type="button" id="bBorrar" style="color:var(--mal)">🗑 Borrar caja</button></div>`;
   pn.innerHTML = h;
 
-  enlazar(pn, c, ['campo', 'auto', 'sombra']);
+  if(pestana === 'anim'){
+    enlazar(pn, c.anim, []);
+    if(c.anim.sale >= +T.duracion) pn.querySelector('[data-k="sale"]').value = '';
+    const hf = $('hastaFinal');
+    hf.onchange = () => { antes(); c.anim.sale = hf.checked ? 999 : Math.max(c.anim.entra + 1, Math.min(+T.duracion - 0.5, c.anim.entra + 3));
+      if(!hf.checked && c.anim.sal === 'ninguna') c.anim.sal = 'fundido'; despues(); pintarPanel(); dibujar(); };
+    $('entraAqui').onclick = () => { antes(); c.anim.entra = Math.round(tiempo * 10) / 10; despues(); pintarPanel(); dibujar(); };
+    $('verCaja').onclick = () => { parar(); tiempo = Math.max(0, c.anim.entra - 0.3); reproducir(); };
+  } else enlazar(pn, c, ['campo', 'auto', 'sombra']);
   pn.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { pestana = b.dataset.tab; pintarPanel(); });
   pn.querySelectorAll('[data-tg]').forEach(b => { const k = b.dataset.tg; b.classList.toggle('on', !!c[k]);
     b.onclick = () => { antes(); c[k] = !c[k]; despues(); pintarPanel(); dibujar(); }; });
@@ -2496,14 +3077,20 @@ function panelFondo(pn){
   } else {
     h += campoHTML({k: 'color', l: fo.tipo === 'imagen' ? 'Color (se ve mientras no haya imagen)' : 'Color', t: 'color'});
   }
+  if(ES_ANIM && fo.tipo === 'degradado') h += campoHTML({k: 'mov', t: 'check', l2: 'Degradado en movimiento (va girando poco a poco)'});
   h += campoHTML({k: 'opacidad', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'});
   h += `<p class="nota">Por debajo de 100% el fondo es transparente (útil para ponerlo encima de un vídeo).</p>`;
   if(fo.tipo === 'imagen'){
     h += `<label>Imagen de fondo</label><input type="file" accept="image/*" id="subirFondo">`;
     if(fo.imagen) h += `<div class="acciones"><span class="chip">Imagen puesta</span><button class="btn mini borde" type="button" id="quitarFondo">Quitar imagen</button></div>` +
       campoHTML({k: 'oscurecer', l: 'Oscurecer', t: 'range', min: 0, max: 95, u: '%'}) + campoHTML({k: 'desenfoque', l: 'Desenfocar', t: 'range', min: 0, max: 20, step: 0.5});
+    if(ES_ANIM) h += campoHTML({k: 'kenburns', l: 'Movimiento de la foto (Ken Burns)', t: 'select',
+      o: [['no', 'Quieta'], ['acercar', '🔎 Acercar poco a poco'], ['alejar', '🔍 Alejar poco a poco'], ['izq', '⬅ Desplazar a la izquierda'], ['der', '➡ Desplazar a la derecha']]});
   }
+  if(ES_ANIM) h += `<div class="bloque"><b>⏱ Duración de la animación</b><div class="fila"><div><input type="number" id="durT" min="1" max="60" step="0.5"></div><div class="nota" style="align-self:center">segundos (máx. 60)</div></div></div>`;
   pn.innerHTML = h;
+  const dT = $('durT'); if(dT){ dT.value = T.duracion; dT.onchange = () => { antes(); T.duracion = Math.min(60, Math.max(1, parseFloat(dT.value) || 8));
+    $('barraT').max = T.duracion; tiempo = Math.min(tiempo, T.duracion); despues(); dibujar(); }; }
   enlazar(pn, fo);
   pn.querySelectorAll('[data-a]').forEach(b => b.onclick = () => { antes(); fo.angulo = +b.dataset.a; despues(); pintarPanel(); dibujar(); });
   const c3 = $('c3'); if(c3) c3.onclick = () => { antes(); fo.color3 = '#FFD400'; despues(); pintarPanel(); dibujar(); };
@@ -2529,7 +3116,8 @@ function anadir(tipo){
     imagen: '', ajuste: 'contener', x: 20, y: 40, w: 60, h: tipo === 'imagen' ? 15 : 10, fuente: FUENTES[0] ? FUENTES[0].id : 'arial', tam: 7, auto: true,
     interlineado: 1.15, espaciado: 0, palabras: 0, negrita: true, cursiva: false, mayus: false, alin_h: 'centro', alin_v: 'medio', color: '#FFFFFF',
     borde: 0, borde_color: '#000000', sombra: false, sombra_color: '#000000', sombra_op: 70, sombra_x: 0.4, sombra_y: 0.4, sombra_blur: 0.8,
-    relleno_color: esForma ? '#E8552D' : '#000000', relleno_op: esForma ? 100 : 0, radio: 0, margen: 0, marco: 0, marco_color: '#FFFFFF', opacidad: 100};
+    relleno_color: esForma ? '#E8552D' : '#000000', relleno_op: esForma ? 100 : 0, radio: 0, margen: 0, marco: 0, marco_color: '#FFFFFF', opacidad: 100,
+    anim: {entra: ES_ANIM ? Math.round(tiempo * 10) / 10 : 0, sale: 999, ent: 'fundido', ent_dur: 0.6, sal: 'ninguna', sal_dur: 0.5, durante: 'nada'}};
   T.cajas.push(c); despues(); pestana = esForma ? 'estilo' : tipo === 'imagen' ? 'imagen' : 'texto'; elegir(c.id);
   $('panel').scrollIntoView({behavior: 'smooth', block: 'start'});
 }
@@ -2549,9 +3137,29 @@ async function guardar(ir){
   sucio = false; avisar('✅ Guardado');
   if(ir === true) location.href = URLP + '/usar';
 }
+function panelMusica(){
+  sel = null; pintarCapas(); dibujar();
+  const pn = $('panel');
+  let h = `<b style="font-size:16px">🎵 Música</b><p class="nota">Se añade al vídeo al exportarlo. Con ▶ la oyes en la vista previa.</p>`;
+  h += `<label>Archivo de audio (MP3, M4A, WAV…)</label><input type="file" accept="audio/*" id="subirAudio">`;
+  if(T.musica) h += `<div class="acciones"><span class="chip">🎵 Música puesta</span><button class="btn mini borde" type="button" id="quitarAudio">Quitar música</button></div>` +
+    `<div class="fila">${campoHTML({k: 'musica_inicio', l: 'Empezar desde el segundo', t: 'num', step: 0.5})}${campoHTML({k: 'musica_fundido', l: 'Fundido final (s)', t: 'num', step: 0.5})}</div>` +
+    campoHTML({k: 'musica_volumen', l: 'Volumen', t: 'range', min: 0, max: 150, u: '%'});
+  h += `<div class="acciones" style="margin-top:14px"><button class="btn mini borde" type="button" onclick="elegir(null)">← Volver al fondo</button></div>`;
+  pn.innerHTML = h;
+  enlazar(pn, T);
+  $('subirAudio').onchange = async e => {
+    const f = e.target.files[0]; if(!f) return; avisar('Subiendo audio…');
+    const fd = new FormData(); fd.append('archivo', f);
+    const r = await fetch('/api/subir_audio', {method: 'POST', body: fd}); const j = await r.json().catch(() => ({}));
+    if(!r.ok){ alert(j.error || 'No se pudo subir'); return; }
+    antes(); T.musica = j.archivo; despues(); avisar('✅ Música puesta'); panelMusica(); };
+  const q = $('quitarAudio'); if(q) q.onclick = () => { antes(); T.musica = ''; despues(); panelMusica(); };
+  pn.scrollIntoView({behavior: 'smooth', block: 'start'});
+}
 async function verReal(){
   avisar('Generando…');
-  const r = await fetch(URLP + '/previa', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(T)});
+  const r = await fetch(URLP + '/previa' + (ES_ANIM ? '?t=' + tiempo.toFixed(3) : ''), {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(T)});
   const img = $('real'); img.src = URL.createObjectURL(await r.blob()); img.style.display = 'block';
   img.scrollIntoView({behavior: 'smooth', block: 'center'});
 }
@@ -2559,6 +3167,11 @@ $('nombre').value = T.nombre;
 $('nombre').oninput = () => { T.nombre = $('nombre').value; sucio = true; };
 window.addEventListener('resize', pedirDibujo);
 window.addEventListener('beforeunload', e => { if(sucio){ e.preventDefault(); e.returnValue = ''; } });
+if(ES_ANIM){
+  const b = $('barraT'); b.max = T.duracion;
+  b.oninput = () => { parar(); tiempo = parseFloat(b.value); aplicarTiempo(); };
+  tiempo = Math.min(T.duracion - 0.01, Math.max(0, ...T.cajas.map(c => +c.anim.entra + +c.anim.ent_dur)) + 0.05);
+}
 dibujar(); pintarPanel();
 {% endraw %}</script>
 """
