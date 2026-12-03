@@ -18,6 +18,7 @@ import copy
 import datetime
 import functools
 import json
+import math
 import os
 import queue
 import re
@@ -37,7 +38,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.3.0"
+VERSION = "3.4.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -217,6 +218,7 @@ def caja_defecto(tipo="texto"):
         "sombra": False, "sombra_color": "#000000", "sombra_op": 70,
         "sombra_x": 0.4, "sombra_y": 0.4, "sombra_blur": 0.8,
         "relleno_color": "#000000", "relleno_op": 0, "radio": 0, "margen": 0,
+        "marco": 0, "marco_color": "#FFFFFF",
         "opacidad": 100,
     }
 
@@ -246,12 +248,46 @@ def cajas_iniciales():
     ]
 
 
-def pieza_nueva(formato="v916", ancho=None, alto=None, nombre=None):
+TIPOS_PIEZA = {"cartel": "🖼️ Cartel", "portada": "📸 Portada"}
+
+
+def cajas_portada():
+    return [
+        caja("texto", nombre="Marco", x=4, y=14, w=92, h=72, relleno_op=0, marco=0.8, marco_color="#FFFFFF", radio=2),
+        caja("texto", nombre="Banda", x=0, y=58, w=100, h=20, relleno_op=65, relleno_color="#000000"),
+        caja("texto", nombre="Título", campo="texto", texto="TÍTULO DEL VÍDEO", x=8, y=59, w=84, h=12,
+             tam=11, mayus=True, sombra=True),
+        caja("texto", nombre="Subtítulo", campo="texto", texto="Subtítulo", x=10, y=71, w=80, h=6,
+             tam=5, negrita=False, color="#FF4FA3"),
+    ]
+
+
+def fondo_defecto(tipo_pieza="cartel"):
+    return {"tipo": "color", "color": "#000000" if tipo_pieza == "portada" else "#141414",
+            "color2": "#E8552D", "color3": "", "angulo": 180,
+            "opacidad": 0 if tipo_pieza == "portada" else 100,
+            "imagen": "", "oscurecer": 35, "desenfoque": 0}
+
+
+def pieza_nueva(formato="v916", ancho=None, alto=None, nombre=None, tipo="cartel"):
     f = FORMATOS.get(formato, FORMATOS["v916"])
-    return {"id": nuevo_id(), "nombre": nombre or f["nombre"], "formato": formato,
-            "ancho": int(ancho or f["ancho"]), "alto": int(alto or f["alto"]),
-            "fondo": {"color": "#141414", "opacidad": 100, "imagen": "", "oscurecer": 35, "desenfoque": 0},
-            "cajas": cajas_iniciales(), "modificado": time.time()}
+    tipo = tipo if tipo in TIPOS_PIEZA else "cartel"
+    return {"id": nuevo_id(), "tipo": tipo,
+            "nombre": nombre or (("Portada · " if tipo == "portada" else "") + f["nombre"]),
+            "formato": formato, "ancho": int(ancho or f["ancho"]), "alto": int(alto or f["alto"]),
+            "fondo": fondo_defecto(tipo),
+            "cajas": cajas_portada() if tipo == "portada" else cajas_iniciales(), "modificado": time.time()}
+
+
+def normalizar_pieza(p):
+    """Completa piezas de versiones anteriores."""
+    p.setdefault("tipo", "cartel")
+    fo = p.setdefault("fondo", fondo_defecto(p["tipo"]))
+    if "tipo" not in fo:
+        fo["tipo"] = "imagen" if fo.get("imagen") else "color"
+    for k, v in fondo_defecto(p["tipo"]).items():
+        fo.setdefault(k, v)
+    return p
 
 
 def recurso_ok(nombre):
@@ -278,7 +314,7 @@ def limpiar_caja(d):
     for k, opciones in ENUMS.items():
         if c[k] not in opciones:
             c[k] = opciones[0]
-    for k in ("color", "borde_color", "sombra_color", "relleno_color"):
+    for k in ("color", "borde_color", "sombra_color", "relleno_color", "marco_color"):
         c[k] = color_ok(c[k], caja_defecto()[k])
     if not recurso_ok(c["imagen"]):
         c["imagen"] = ""
@@ -298,7 +334,11 @@ def limpiar_pieza(d, previa=None):
     p["ancho"] = int(min(8000, max(64, numero(d.get("ancho"), p["ancho"]))))
     p["alto"] = int(min(8000, max(64, numero(d.get("alto"), p["alto"]))))
     fd = d.get("fondo") or {}
-    p["fondo"] = {"color": color_ok(fd.get("color"), "#141414"),
+    p["fondo"] = {"tipo": fd.get("tipo") if fd.get("tipo") in ("color", "degradado", "imagen") else "color",
+                  "color": color_ok(fd.get("color"), "#141414"),
+                  "color2": color_ok(fd.get("color2"), "#E8552D"),
+                  "color3": color_ok(fd.get("color3"), "") if fd.get("color3") else "",
+                  "angulo": numero(fd.get("angulo"), 180) % 360,
                   "opacidad": min(100, max(0, numero(fd.get("opacidad"), 100))),
                   "imagen": fd.get("imagen") if recurso_ok(fd.get("imagen")) else "",
                   "oscurecer": min(95, max(0, numero(fd.get("oscurecer"), 35))),
@@ -322,7 +362,10 @@ def cargar_proyecto(pid):
     if not ruta.exists():
         abort(404)
     with _bloqueo:
-        return json.loads(ruta.read_text("utf-8"))
+        pr = json.loads(ruta.read_text("utf-8"))
+    for t in pr.get("piezas", []):
+        normalizar_pieza(t)
+    return pr
 
 
 def guardar_proyecto(pr):
@@ -476,12 +519,15 @@ def dibujar_caja(lienzo, c, valores, ejemplo):
     sblur = base * float(c["sombra_blur"]) / 100
 
     # --- preparar contenido ---
+    marco = base * float(c.get("marco", 0)) / 100
+    hay_forma = float(c["relleno_op"]) > 0 or marco > 0
+    pad += marco
     texto = None
     if c["tipo"] == "texto":
         texto = texto_de_caja(c, valores, ejemplo)
-        if not texto and float(c["relleno_op"]) <= 0:
+        if not texto and not hay_forma:
             return
-    elif not (c["imagen"] and (RECURSOS / c["imagen"]).exists()) and float(c["relleno_op"]) <= 0:
+    elif not (c["imagen"] and (RECURSOS / c["imagen"]).exists()) and not hay_forma:
         return
 
     iw, ih = max(1.0, bw - 2 * pad), max(1.0, bh - 2 * pad)
@@ -508,6 +554,9 @@ def dibujar_caja(lienzo, c, valores, ejemplo):
         d = ImageDraw.Draw(capa)
         d.rounded_rectangle((lx, ly, lx + bw, ly + bh), radius=radio,
                             fill=rgb(c["relleno_color"]) + (int(255 * float(c["relleno_op"]) / 100),))
+    if marco > 0:
+        ImageDraw.Draw(capa).rounded_rectangle((lx, ly, lx + bw - 1, ly + bh - 1), radius=radio,
+                                               outline=rgb(c["marco_color"]) + (255,), width=max(1, int(round(marco))))
 
     # --- imagen ---
     if c["tipo"] == "imagen" and c["imagen"] and (RECURSOS / c["imagen"]).exists():
@@ -582,6 +631,26 @@ def dibujar_caja(lienzo, c, valores, ejemplo):
     lienzo.alpha_composite(capa, (rx0, ry0))
 
 
+def degradado(Wc, Hc, colores, angulo):
+    """Degradado lineal idéntico al linear-gradient(<angulo>deg, ...) del navegador."""
+    a = math.radians(angulo)
+    largo = abs(Wc * math.sin(a)) + abs(Hc * math.cos(a)) or 1
+    D = int(math.ceil(math.hypot(Wc, Hc))) + 4
+    cols = [rgb(c, "#000000") for c in colores]
+    n = len(cols) - 1
+    fila = Image.new("RGB", (D, 1))
+    px = fila.load()
+    for x in range(D):
+        t = min(1.0, max(0.0, (x + 0.5 - D / 2) / largo + 0.5))
+        pos = t * n
+        i = min(int(pos), n - 1)
+        f = pos - i
+        px[x, 0] = tuple(int(round(cols[i][k] + (cols[i + 1][k] - cols[i][k]) * f)) for k in range(3))
+    cuadro = fila.resize((D, D), Image.NEAREST).rotate(90 - angulo, resample=Image.BICUBIC)
+    izq, arr = (D - Wc) // 2, (D - Hc) // 2
+    return cuadro.crop((izq, arr, izq + Wc, arr + Hc)).convert("RGBA")
+
+
 def renderizar(pieza, valores=None, escala=1.0, ejemplo=False):
     """Dibuja la pieza. Devuelve imagen RGBA."""
     valores = valores or {}
@@ -589,8 +658,14 @@ def renderizar(pieza, valores=None, escala=1.0, ejemplo=False):
     Hc = max(16, int(round(pieza["alto"] * escala)))
     fo = pieza["fondo"]
     base = min(Wc, Hc)
-    lienzo = Image.new("RGBA", (Wc, Hc), rgb(fo["color"], "#141414") + (int(255 * float(fo["opacidad"]) / 100),))
-    if fo["imagen"] and (RECURSOS / fo["imagen"]).exists():
+    alfa = int(255 * float(fo["opacidad"]) / 100)
+    if fo.get("tipo") == "degradado":
+        colores = [fo["color"], fo["color2"]] + ([fo["color3"]] if fo.get("color3") else [])
+        lienzo = degradado(Wc, Hc, colores, float(fo.get("angulo", 180)))
+        lienzo.putalpha(alfa)
+    else:
+        lienzo = Image.new("RGBA", (Wc, Hc), rgb(fo["color"], "#141414") + (alfa,))
+    if fo.get("tipo") == "imagen" and fo["imagen"] and (RECURSOS / fo["imagen"]).exists():
         img = ImageOps.exif_transpose(Image.open(RECURSOS / fo["imagen"])).convert("RGB")
         img = ImageOps.fit(img, (Wc, Hc), Image.LANCZOS)
         if float(fo["desenfoque"]) > 0:
@@ -954,7 +1029,7 @@ def proyecto_nuevo():
 def proyecto(pid):
     pr = cargar_proyecto(pid)
     return pagina(pr["nombre"], "proyectos",
-                  render_template_string(HTML_PROYECTO, pr=pr, formatos=FORMATOS))
+                  render_template_string(HTML_PROYECTO, pr=pr, formatos=FORMATOS, tipos=TIPOS_PIEZA))
 
 
 @app.post("/p/<pid>/renombrar")
@@ -979,9 +1054,10 @@ def pieza_crear(pid):
     if fmt == "custom":
         ancho = int(min(8000, max(64, numero(request.form.get("ancho"), 1080))))
         alto = int(min(8000, max(64, numero(request.form.get("alto"), 1080))))
-    t = pieza_nueva(fmt, ancho, alto)
+    tipo = request.form.get("tipo") if request.form.get("tipo") in TIPOS_PIEZA else "cartel"
+    t = pieza_nueva(fmt, ancho, alto, tipo=tipo)
     if fmt == "custom":
-        t["nombre"] = f"Personalizado {ancho}×{alto}"
+        t["nombre"] = ("Portada · " if tipo == "portada" else "") + f"Personalizado {ancho}×{alto}"
     pr["piezas"].append(t)
     pr["modificado"] = time.time()
     guardar_proyecto(pr)
@@ -1053,7 +1129,8 @@ def pieza_mini(pid, tid):
 def pieza_usar(pid, tid):
     pr = cargar_proyecto(pid)
     t = buscar_pieza(pr, tid)
-    return pagina(t["nombre"], "proyectos", render_template_string(HTML_USAR, pr=pr, t=t))
+    plantilla = HTML_PORTADA if t.get("tipo") == "portada" else HTML_USAR
+    return pagina(t["nombre"], "proyectos", render_template_string(plantilla, pr=pr, t=t))
 
 
 @app.post("/p/<pid>/t/<tid>/previa_usar")
@@ -1074,6 +1151,47 @@ def filas_de(formulario):
         filas = []
     filas = [f for f in filas if isinstance(f, dict)]
     return filas or [{}]
+
+
+@app.post("/p/<pid>/t/<tid>/portada")
+def pieza_portada(pid, tid):
+    """Recibe el fotograma elegido en el móvil y le pone la plantilla encima."""
+    pr = cargar_proyecto(pid)
+    t = buscar_pieza(pr, tid)
+    archivo = request.files.get("fotograma")
+    if not archivo:
+        return jsonify(error="Falta el fotograma."), 400
+    try:
+        fot = ImageOps.exif_transpose(Image.open(archivo.stream)).convert("RGB")
+    except Exception:
+        return jsonify(error="No puedo leer el fotograma."), 400
+    W, H = t["ancho"], t["alto"]
+    fot = ImageOps.fit(fot, (W, H), Image.LANCZOS)
+    tam = request.form.get("tamano", "completa")
+    ext = ".png" if request.form.get("tipo") == "png" else ".jpg"
+    archivos = []
+    for valores in filas_de(request.form)[:30]:
+        im = fot.convert("RGBA")
+        im.alpha_composite(renderizar(t, valores))
+        if tam == "cuadricula":                      # recorte 3:4 centrado, como el perfil de Instagram
+            if W / H < 3 / 4:
+                h2 = round(W * 4 / 3)
+                im = im.crop((0, (H - h2) // 2, W, (H - h2) // 2 + h2))
+            else:
+                w2 = round(H * 3 / 4)
+                im = im.crop(((W - w2) // 2, 0, (W - w2) // 2 + w2, H))
+        elif tam == "personal":
+            pw = int(min(8000, max(64, numero(request.form.get("ancho"), W))))
+            ph = int(min(8000, max(64, numero(request.form.get("alto"), H))))
+            im = ImageOps.fit(im, (pw, ph), Image.LANCZOS)
+        nombre = nombre_salida(t["nombre"], valores, t, ext)
+        if ext == ".jpg":
+            im.convert("RGB").save(SALIDAS / nombre, quality=CALIDAD_JPG)
+        else:
+            im.save(SALIDAS / nombre)
+        archivos.append({"archivo": nombre, "etiqueta": etiqueta_valores(valores, t), "medidas": f"{im.width}×{im.height}",
+                         "drive": copiar_a_drive(SALIDAS / nombre, pr["nombre"])})
+    return jsonify(archivos=archivos)
 
 
 @app.post("/p/<pid>/t/<tid>/exportar")
@@ -1467,7 +1585,60 @@ video.res{width:100%;max-height:60vh;border-radius:10px;background:#000;margin-t
 .seg{display:flex;gap:6px}
 .seg button{flex:1;padding:9px 4px;border:1px solid var(--linea);border-radius:10px;background:#FBFAF8;font:inherit;font-size:14px;cursor:pointer}
 .seg button.on{background:var(--tinta);color:#fff;border-color:var(--tinta)}
-</style></head><body>
+.guias{position:absolute;inset:0;pointer-events:none;z-index:45;overflow:hidden}
+.g-l{position:absolute;border:0 dashed}
+.g-c{border-color:rgba(0,229,255,.9)} .g-t{border-color:rgba(255,255,255,.55);border-style:dotted}
+.g-r{position:absolute;border:1.5px dashed}
+.g-r span,.g-z span{position:absolute;font:700 10px system-ui;color:#fff;text-shadow:0 0 3px #000,0 0 2px #000;white-space:nowrap}
+.g-r span{top:2px;left:4px}
+.g-azul{border-color:#4DA3FF}.g-azul span{color:#BFE0FF}
+.g-verde{border-color:#2EE59D}.g-verde span{color:#BFFFE6;top:auto;bottom:2px;right:4px;left:auto}
+.g-rojo{border-color:#FF4D4D}.g-rojo span{color:#FFC4C4}
+.g-z{position:absolute;background:rgba(255,0,80,.18);border:1px dashed rgba(255,0,80,.75)}
+.g-z span{left:50%;top:50%;transform:translate(-50%,-50%)}
+</style>
+<script>
+/* Guías por formato (no salen nunca en lo exportado) */
+function definirGuias(fmt, W, H){
+  const r = W / H, g = [], cerca = (a, b) => Math.abs(a - b) < 0.02;
+  [100/3, 200/3].forEach(p => { g.push({k: 'v', p, c: 't'}); g.push({k: 'h', p, c: 't'}); });
+  g.push({k: 'v', p: 50, c: 'c'}); g.push({k: 'h', p: 50, c: 'c'});
+  if(fmt === 'a4' || fmt === 'a4h'){
+    const mw = fmt === 'a4' ? 210 : 297, mh = fmt === 'a4' ? 297 : 210;
+    g.push({k: 'r', x: 300/mw, y: 300/mh, w: 100 - 600/mw, h: 100 - 600/mh, c: 'rojo', t: 'Corte (sangrado 3 mm)'});
+    g.push({k: 'r', x: 1000/mw, y: 1000/mh, w: 100 - 2000/mw, h: 100 - 2000/mh, c: 'azul', t: 'Margen seguro (10 mm)'});
+  } else if(cerca(r, 16/9)){
+    g.push({k: 'r', x: 5, y: 5, w: 90, h: 90, c: 'azul', t: 'Zona segura de títulos (90%)'});
+  } else {
+    g.push({k: 'r', x: 5, y: 5, w: 90, h: 90, c: 'azul', t: cerca(r, 9/16) ? '' : 'Margen de seguridad'});
+  }
+  if(cerca(r, 9/16)){
+    g.push({k: 'z', x: 0, y: 0, w: 100, h: 12, t: 'Lo tapa Instagram'});
+    g.push({k: 'z', x: 0, y: 80, w: 84, h: 20, t: 'Textos de Instagram'});
+    g.push({k: 'z', x: 84, y: 48, w: 16, h: 52, t: 'Botones'});
+    g.push({k: 'r', x: 0, y: 12.5, w: 100, h: 75, c: 'verde', t: 'Se ve en el perfil (3:4)'});
+  } else if(cerca(r, 4/5)){
+    const w = (H * 3 / 4) / W * 100; g.push({k: 'r', x: (100 - w) / 2, y: 0, w, h: 100, c: 'verde', t: 'Se ve en el perfil (3:4)'});
+  } else if(cerca(r, 1)){
+    g.push({k: 'r', x: 12.5, y: 0, w: 75, h: 100, c: 'verde', t: 'Puede recortarse en el perfil (3:4)'});
+  }
+  return g;
+}
+function pintarGuias(cont, fmt, W, H){
+  cont.innerHTML = definirGuias(fmt, W, H).map(o => {
+    if(o.k === 'v') return `<div class="g-l g-${o.c}" style="left:${o.p}%;top:0;bottom:0;border-left-width:1px"></div>`;
+    if(o.k === 'h') return `<div class="g-l g-${o.c}" style="top:${o.p}%;left:0;right:0;border-top-width:1px"></div>`;
+    const pos = `left:${o.x}%;top:${o.y}%;width:${o.w}%;height:${o.h}%`;
+    if(o.k === 'z') return `<div class="g-z" style="${pos}"><span>${o.t}</span></div>`;
+    return `<div class="g-r g-${o.c}" style="${pos}">${o.t ? `<span>${o.t}</span>` : ''}</div>`;
+  }).join('');
+}
+function guiasActivas(v){ try{ if(v !== undefined) localStorage.setItem('guias', v ? '1' : '0'); return localStorage.getItem('guias') !== '0'; }catch(e){ return v !== undefined ? v : true; } }
+if('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(()=>{});
+function avisar(t){ const a=document.getElementById('aviso'); a.textContent=t; a.classList.add('ver');
+  clearTimeout(window._av); window._av=setTimeout(()=>a.classList.remove('ver'),2200); }
+</script>
+</head><body>
 <header>
   <a class="marca" href="/" style="color:inherit;text-decoration:none"><i></i><span>Cartel Express</span></a>
   <nav>
@@ -1479,11 +1650,6 @@ video.res{width:100%;max-height:60vh;border-radius:10px;background:#000;margin-t
 </header>
 <main>{{ contenido|safe }}</main>
 <div class="aviso" id="aviso"></div>
-<script>
-if('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(()=>{});
-function avisar(t){ const a=document.getElementById('aviso'); a.textContent=t; a.classList.add('ver');
-  clearTimeout(window._av); window._av=setTimeout(()=>a.classList.remove('ver'),2200); }
-</script>
 </body></html>"""
 
 
@@ -1523,7 +1689,7 @@ HTML_PROYECTO = r"""
   <div class="carta pieza" style="margin:0">
     <a href="/p/{{ pr.id }}/t/{{ t.id }}/editar"><img src="/p/{{ pr.id }}/t/{{ t.id }}/mini.png?v={{ t.modificado|int }}" alt=""></a>
     <b style="display:block;margin-top:8px;font-size:15px">{{ t.nombre }}</b>
-    <span class="nota">{{ t.ancho }}×{{ t.alto }}</span>
+    <span class="chip">{{ tipos.get(t.tipo, '🖼️ Cartel') }}</span> <span class="nota">{{ t.ancho }}×{{ t.alto }}</span>
     <div class="acciones">
       <a class="btn mini" href="/p/{{ pr.id }}/t/{{ t.id }}/usar">▶ Usar</a>
       <a class="btn mini borde" href="/p/{{ pr.id }}/t/{{ t.id }}/editar">✏️</a>
@@ -1546,7 +1712,15 @@ HTML_PROYECTO = r"""
 
 <h2>Nueva pieza</h2>
 <form class="carta" method="post" action="/p/{{ pr.id }}/nueva">
-  <label style="margin-top:0">Formato</label>
+  <label style="margin-top:0">¿Qué quieres crear?</label>
+  <div class="seg" id="segTipoPieza">
+    <button type="button" data-v="cartel" class="on">🖼️ Cartel</button>
+    <button type="button" data-v="portada">📸 Portada de reel</button>
+  </div>
+  <input type="hidden" name="tipo" id="tipoPieza" value="cartel">
+  <p class="nota" id="explTipo">Diseño estático: se exporta como imagen o se añade a un vídeo.</p>
+  <p class="nota">🎬 Animación y 🔚 Cierre animado: llegan en la próxima actualización.</p>
+  <label>Formato</label>
   <select name="formato" id="selFormato" onchange="document.getElementById('medidas').style.display=this.value==='custom'?'grid':'none'">
     {% for k, f in formatos.items() %}<option value="{{ k }}">{{ f.nombre }}{% if k != 'custom' %} · {{ f.ancho }}×{{ f.alto }}{% endif %}</option>{% endfor %}
   </select>
@@ -1556,6 +1730,16 @@ HTML_PROYECTO = r"""
   </div>
   <button class="btn grande" style="margin-top:14px">＋ Crear pieza</button>
 </form>
+<script>
+document.querySelectorAll('#segTipoPieza button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#segTipoPieza button').forEach(x => x.classList.toggle('on', x === b));
+  document.getElementById('tipoPieza').value = b.dataset.v;
+  document.getElementById('explTipo').textContent = b.dataset.v === 'portada'
+    ? 'Plantilla (textos, marcos, bandas…) que va encima de un fotograma de tu vídeo. Se exporta como imagen de portada.'
+    : 'Diseño estático: se exporta como imagen o se añade a un vídeo.';
+  if(b.dataset.v === 'portada'){ const s = document.getElementById('selFormato'); s.value = 'v916'; s.onchange(); }
+});
+</script>
 
 <form method="post" action="/p/{{ pr.id }}/borrar" onsubmit="return confirm('¿Borrar el proyecto entero con todas sus piezas?')" style="margin-top:30px">
   <button class="btn mini borde" style="color:var(--mal)">Borrar proyecto</button>
@@ -1757,6 +1941,187 @@ explicar(); anadirFila();
 """
 
 
+HTML_PORTADA = r"""
+<style>
+#visor{position:relative;margin:0 auto;overflow:hidden;background:#111;border-radius:8px;box-shadow:0 2px 12px rgba(0,0,0,.2)}
+#visor video,#visor img.fondo{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#capa{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#vacio{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#bbb;font-weight:600;text-align:center;padding:20px}
+.tiempo{display:flex;gap:8px;align-items:center;margin-top:10px}
+.tiempo input{flex:1}
+.tiempo .btn{padding:8px 12px}
+#sugeridos{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:10px}
+#sugeridos img{width:100%;border-radius:6px;cursor:pointer;border:2px solid transparent}
+#sugeridos img.on{border-color:var(--acento)}
+</style>
+<div style="display:flex;align-items:center;gap:8px;margin:4px 0 8px">
+  <a class="btn mini borde" href="/p/{{ pr.id }}">←</a>
+  <h1 style="margin:0;font-size:19px">{{ t.nombre }}</h1>
+  <a class="btn mini borde" href="/p/{{ pr.id }}/t/{{ t.id }}/editar" style="margin-left:auto">✏️</a>
+</div>
+
+<label class="subir" id="cajaVideo"><input type="file" id="video" accept="video/*,image/*"><span id="txtVideo">🎬 Elegir el vídeo del reel (o una foto)</span></label>
+<p class="nota">El vídeo no se sube entero: solo se envía el fotograma que elijas.</p>
+
+<div class="carta" style="margin-top:12px">
+  <div id="visor"><div id="vacio">Elige un vídeo para ver la portada</div><img id="capa" alt="" style="display:none"><div class="guias" id="guias"></div></div>
+  <div class="tiempo">
+    <button class="btn borde" type="button" onclick="paso(-1)">◀</button>
+    <input type="range" id="barra" min="0" max="0" step="0.01" value="0" disabled>
+    <button class="btn borde" type="button" onclick="paso(1)">▶</button>
+  </div>
+  <div class="acciones" style="justify-content:space-between">
+    <span class="chip" id="instante">0,00 s</span>
+    <button class="btn mini borde" type="button" id="bGuias" onclick="alternar()">📐 Guías</button>
+    <button class="btn mini claro" type="button" onclick="sugerir()">✨ Sugerir fotogramas</button>
+  </div>
+  <div id="sugeridos"></div>
+</div>
+
+<h2>Textos</h2>
+<div id="filas"></div>
+<button class="btn borde" style="width:100%" type="button" onclick="anadirFila()">＋ Otra versión (una portada por cada una)</button>
+
+<h2>Exportar portada</h2>
+<div class="carta">
+  <label style="margin-top:0">Tamaño</label>
+  <div class="seg" id="segTam">
+    <button type="button" data-v="completa" class="on">Completa {{ t.ancho }}×{{ t.alto }}</button>
+    <button type="button" data-v="cuadricula">Cuadrícula 3:4</button>
+    <button type="button" data-v="personal">Otro</button>
+  </div>
+  <div class="fila" id="medidas" style="display:none">
+    <div><label>Ancho (px)</label><input type="number" id="pAncho" value="1080"></div>
+    <div><label>Alto (px)</label><input type="number" id="pAlto" value="1920"></div>
+  </div>
+  <label>Formato</label>
+  <div class="seg" id="segTipo"><button type="button" data-v="jpg" class="on">JPG</button><button type="button" data-v="png">PNG</button></div>
+  <button class="btn grande" style="margin-top:14px" type="button" id="bExportar" onclick="exportar()">📸 Exportar portada</button>
+  <div id="resultado"></div>
+</div>
+
+<script>const T = {{ t|tojson }}; const URLP = '/p/{{ pr.id }}/t/{{ t.id }}';</script>
+<script>{% raw %}
+const $ = id => document.getElementById(id);
+const campos = T.cajas.filter(c => c.tipo === 'texto' && c.campo !== 'fijo');
+let medio = null, esVideo = false, tam = 'completa', tipo = 'jpg', verGuias = guiasActivas();
+
+function seg(id, fn){ document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => {
+  document.querySelectorAll(`#${id} button`).forEach(x => x.classList.toggle('on', x === b)); fn(b.dataset.v); }); }
+seg('segTam', v => { tam = v; $('medidas').style.display = v === 'personal' ? 'grid' : 'none'; });
+seg('segTipo', v => tipo = v);
+
+function medirVisor(){
+  const v = $('visor'), maxW = v.parentElement.clientWidth, maxH = window.innerHeight * 0.6;
+  let w = maxW, h = w * T.alto / T.ancho; if(h > maxH){ h = maxH; w = h * T.ancho / T.alto; }
+  v.style.width = Math.round(w) + 'px'; v.style.height = Math.round(h) + 'px';
+}
+function alternar(){ verGuias = guiasActivas(!verGuias); pintar(); }
+function pintar(){
+  medirVisor(); $('bGuias').classList.toggle('on', verGuias);
+  if(verGuias) pintarGuias($('guias'), T.formato, T.ancho, T.alto); else $('guias').innerHTML = '';
+}
+window.addEventListener('resize', pintar);
+
+/* ---- vídeo ---- */
+$('video').onchange = e => {
+  const f = e.target.files[0]; if(!f) return;
+  $('cajaVideo').classList.add('ok'); $('txtVideo').textContent = '🎬 ' + f.name;
+  if(medio) medio.remove(); $('vacio').style.display = 'none'; $('sugeridos').innerHTML = '';
+  esVideo = f.type.startsWith('video');
+  medio = document.createElement(esVideo ? 'video' : 'img'); medio.className = 'fondo';
+  if(esVideo){ medio.muted = true; medio.playsInline = true; medio.preload = 'auto';
+    medio.onloadedmetadata = () => { const b = $('barra'); b.max = medio.duration; b.disabled = false; b.value = 0; irA(Math.min(0.5, medio.duration / 2)); }; }
+  medio.src = URL.createObjectURL(f);
+  $('visor').insertBefore(medio, $('capa'));
+};
+$('barra').oninput = e => irA(parseFloat(e.target.value));
+function irA(s){ if(!esVideo) return; medio.currentTime = Math.max(0, Math.min(medio.duration - 0.01, s));
+  $('barra').value = medio.currentTime; $('instante').textContent = medio.currentTime.toFixed(2).replace('.', ',') + ' s'; }
+function paso(n){ if(esVideo) irA(medio.currentTime + n / 30); }
+function esperarSalto(){ return new Promise(r => { if(!medio.seeking) return r(); medio.addEventListener('seeked', () => r(), {once: true}); }); }
+
+async function sugerir(){
+  if(!esVideo){ alert('Primero elige un vídeo.'); return; }
+  const cont = $('sugeridos'); cont.innerHTML = '<p class="nota">Buscando fotogramas…</p>';
+  const c = document.createElement('canvas'); c.width = 180; c.height = Math.round(180 * T.alto / T.ancho);
+  const ctx = c.getContext('2d'), imgs = [], vuelta = medio.currentTime;
+  for(let i = 0; i < 8; i++){
+    const s = medio.duration * (0.06 + i * 0.125);
+    medio.currentTime = s; await esperarSalto();
+    dibujarCubriendo(ctx, medio, c.width, c.height);
+    imgs.push(`<img src="${c.toDataURL('image/jpeg', 0.7)}" data-s="${s}" alt="">`);
+  }
+  cont.innerHTML = imgs.join('');
+  cont.querySelectorAll('img').forEach(im => im.onclick = () => {
+    cont.querySelectorAll('img').forEach(x => x.classList.toggle('on', x === im)); irA(parseFloat(im.dataset.s)); });
+  irA(vuelta);
+}
+function dibujarCubriendo(ctx, fuente, W, H){
+  const sw = fuente.videoWidth || fuente.naturalWidth, sh = fuente.videoHeight || fuente.naturalHeight;
+  const esc = Math.max(W / sw, H / sh), dw = sw * esc, dh = sh * esc;
+  ctx.drawImage(fuente, (W - dw) / 2, (H - dh) / 2, dw, dh);
+}
+
+/* ---- campos ---- */
+function renumerar(){ const t = document.querySelectorAll('#filas .fila-datos');
+  t.forEach((c, i) => { c.querySelector('.num').textContent = t.length > 1 ? 'Versión ' + (i+1) : 'Textos de la portada';
+    c.querySelector('.x').style.visibility = t.length > 1 ? 'visible' : 'hidden'; }); }
+function anadirFila(){
+  const ant = document.querySelector('#filas .fila-datos:last-child');
+  const n = document.createElement('div'); n.className = 'carta fila-datos'; n.style.borderLeft = '4px solid var(--acento)';
+  n.innerHTML = '<div style="display:flex;justify-content:space-between;font-weight:700"><span class="num"></span><button type="button" class="x" style="background:none;border:0;font-size:24px;color:var(--suave)">×</button></div>';
+  if(!campos.length) n.insertAdjacentHTML('beforeend', '<p class="nota">Esta plantilla no tiene campos para rellenar: todo es fijo.</p>');
+  campos.forEach(c => {
+    const l = document.createElement('label'); l.textContent = c.nombre || 'Texto';
+    let i;
+    if(c.campo === 'fecha'){ i = document.createElement('input'); i.type = 'date'; }
+    else if(c.campo === 'hora'){ i = document.createElement('input'); i.type = 'time'; }
+    else { i = document.createElement('textarea'); i.rows = 1; i.style.minHeight = '44px'; i.placeholder = c.texto || ''; }
+    i.dataset.k = c.id;
+    if(ant){ const a = ant.querySelector(`[data-k="${c.id}"]`); if(a) i.value = a.value; }
+    else if(c.campo === 'texto') i.value = c.texto || '';
+    i.addEventListener('input', refrescarCapa);
+    n.append(l, i);
+  });
+  n.querySelector('.x').onclick = () => { n.remove(); renumerar(); refrescarCapa(); };
+  $('filas').appendChild(n); renumerar();
+}
+function filas(){ return [...document.querySelectorAll('#filas .fila-datos')].map(f => {
+  const o = {}; f.querySelectorAll('[data-k]').forEach(i => o[i.dataset.k] = i.value); return o; }); }
+let _rc = null;
+function refrescarCapa(){ clearTimeout(_rc); _rc = setTimeout(async () => {
+  const fd = new FormData(); fd.append('valores', JSON.stringify(filas()[0] || {}));
+  const r = await fetch(URLP + '/previa_usar', {method: 'POST', body: fd}); if(!r.ok) return;
+  const img = $('capa'), viejo = img.src; img.src = URL.createObjectURL(await r.blob()); img.style.display = 'block';
+  if(viejo.startsWith('blob:')) URL.revokeObjectURL(viejo);
+}, 500); }
+
+/* ---- exportar ---- */
+async function exportar(){
+  if(!medio){ alert('Primero elige el vídeo o la foto.'); return; }
+  const btn = $('bExportar'); btn.disabled = true; avisar('Generando…');
+  try{
+    if(esVideo) await esperarSalto();
+    const c = document.createElement('canvas'); c.width = T.ancho; c.height = T.alto;
+    dibujarCubriendo(c.getContext('2d'), medio, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.95));
+    const fd = new FormData(); fd.append('fotograma', blob, 'fotograma.jpg');
+    fd.append('filas', JSON.stringify(filas())); fd.append('tamano', tam); fd.append('tipo', tipo);
+    fd.append('ancho', $('pAncho').value); fd.append('alto', $('pAlto').value);
+    const r = await fetch(URLP + '/portada', {method: 'POST', body: fd}); const j = await r.json().catch(() => ({}));
+    if(!r.ok){ alert(j.error || 'No se pudo exportar'); return; }
+    $('resultado').innerHTML = j.archivos.map(a => `<div style="margin-top:14px"><b style="font-size:14px">${a.etiqueta}</b> <span class="chip">${a.medidas}</span>
+      <img src="/ver/${a.archivo}" style="max-width:100%;max-height:55vh;display:block;margin-top:6px;border-radius:8px" alt="">
+      <div class="acciones"><a class="btn mini" href="/descargar/${a.archivo}">⬇️ Descargar</a>${a.drive ? '<span class="chip">☁️ Copiada a Drive</span>' : ''}</div></div>`).join('');
+    $('resultado').scrollIntoView({behavior: 'smooth'});
+  } finally { btn.disabled = false; }
+}
+pintar(); anadirFila(); refrescarCapa();
+{% endraw %}</script>
+"""
+
+
 HTML_EDITOR = r"""
 <style>
 main{padding-top:8px}
@@ -1783,9 +2148,8 @@ main{padding-top:8px}
 .guia{position:absolute;pointer-events:none;z-index:70;display:none}
 #guiaV{top:0;bottom:0;width:0;border-left:1px dashed #00E5FF}
 #guiaH{left:0;right:0;height:0;border-top:1px dashed #00E5FF}
-#seguras{position:absolute;inset:0;pointer-events:none;z-index:40;display:none}
-#seguras div{position:absolute;left:0;right:0;background:rgba(255,0,80,.18);border:1px dashed rgba(255,0,80,.7);
-  color:#fff;font:600 10px system-ui;display:flex;align-items:center;justify-content:center;text-shadow:0 0 2px #000}
+#bgPrueba{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;display:none}
+.herr .btn.on{background:var(--tinta);color:#fff}
 .capas{display:flex;gap:6px;overflow-x:auto;margin-top:10px;padding-bottom:4px}
 .capas button{flex:0 0 auto;border:1px solid var(--linea);background:var(--carta);border-radius:99px;padding:7px 12px;font:inherit;font-size:14px;cursor:pointer;white-space:nowrap}
 .capas button.on{border-color:var(--acento);background:var(--acento2);color:var(--acento);font-weight:700}
@@ -1810,13 +2174,15 @@ main{padding-top:8px}
 <div class="herr">
   <button class="btn mini claro" type="button" onclick="anadir('texto')">＋ Texto</button>
   <button class="btn mini claro" type="button" onclick="anadir('imagen')">＋ Imagen</button>
+  <button class="btn mini claro" type="button" onclick="anadir('forma')">＋ Forma</button>
   <button class="btn mini borde" type="button" onclick="elegir(null)">🎨 Fondo</button>
+  <button class="btn mini borde" type="button" id="bGuias" onclick="alternarGuias()">📐 Guías</button>
   <button class="btn mini borde" type="button" onclick="deshacer()">↶ Deshacer</button>
   <button class="btn mini borde" type="button" onclick="verReal()">👁️ Real</button>
 </div>
 <div id="zona"><div id="esc" class="editando">
-  <div id="bgColor"></div><div id="bgImg"></div><div id="bgVelo"></div>
-  <div id="seguras"><div style="top:0;height:13%">zona tapada por Instagram</div><div style="bottom:0;height:18%">zona tapada por Instagram</div></div>
+  <div id="bgPruebaCaja"></div><div id="bgColor"></div><div id="bgImg"></div><div id="bgVelo"></div>
+  <div class="guias" id="guias"></div>
   <div class="guia" id="guiaV"></div><div class="guia" id="guiaH"></div>
 </div></div>
 <div class="capas" id="capas"></div>
@@ -1833,14 +2199,23 @@ main{padding-top:8px}
 let T = {{ t|tojson }};
 const FUENTES = {{ fuentes|tojson }};
 const URLP = '/p/{{ pr.id }}/t/{{ t.id }}';
-const ES_STORIES = {{ 'true' if t.formato == 'stories' else 'false' }};
+const ES_PORTADA = {{ 'true' if t.tipo == 'portada' else 'false' }};
 </script>
 <script>{% raw %}
 const $ = id => document.getElementById(id);
 const esc = $('esc');
 const DIAS = ['lunes','martes','miércoles','jueves','viernes','sábado','domingo'];
 const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
-let sel = null, pestana = 'texto', sucio = false, verSeguras = ES_STORIES;
+let sel = null, pestana = 'texto', sucio = false, verGuias = guiasActivas();
+function alternarGuias(){ verGuias = guiasActivas(!verGuias); dibujar(); }
+function fondoCSS(fo){
+  const a = fo.opacidad / 100;
+  if(fo.tipo === 'degradado'){
+    const cols = [fo.color, fo.color2].concat(fo.color3 ? [fo.color3] : []).map(c => rgba(c, a));
+    return `linear-gradient(${fo.angulo}deg, ${cols.join(', ')})`;
+  }
+  return rgba(fo.color, a);
+}
 const lim = (v, a, b) => Math.min(b, Math.max(a, v));
 const r1 = v => Math.round(v * 10) / 10;
 function rgba(hex, a){ const n = parseInt((hex || '#000000').slice(1), 16); return `rgba(${n>>16&255},${n>>8&255},${n&255},${a})`; }
@@ -1886,11 +2261,13 @@ function dibujar(){
   medir();
   const Ws = esc.clientWidth, Hs = esc.clientHeight, bs = Math.min(Ws, Hs);
   const fo = T.fondo;
-  $('bgColor').style.background = rgba(fo.color, fo.opacidad / 100);
-  $('bgImg').style.backgroundImage = fo.imagen ? `url(/recurso/${fo.imagen})` : '';
-  $('bgImg').style.filter = fo.imagen && fo.desenfoque > 0 ? `blur(${bs * fo.desenfoque / 200}px)` : '';
-  $('bgVelo').style.opacity = fo.imagen ? fo.oscurecer / 100 : 0;
-  $('seguras').style.display = verSeguras ? 'block' : 'none';
+  const conImg = fo.tipo === 'imagen' && fo.imagen;
+  $('bgColor').style.background = fondoCSS(fo);
+  $('bgImg').style.backgroundImage = conImg ? `url(/recurso/${fo.imagen})` : '';
+  $('bgImg').style.filter = conImg && fo.desenfoque > 0 ? `blur(${bs * fo.desenfoque / 200}px)` : '';
+  $('bgVelo').style.opacity = conImg ? fo.oscurecer / 100 : 0;
+  $('bGuias').classList.toggle('on', verGuias);
+  if(verGuias) pintarGuias($('guias'), T.formato, T.ancho, T.alto); else $('guias').innerHTML = '';
   esc.querySelectorAll('.el').forEach(e => e.remove());
   T.cajas.forEach(c => {
     const d = document.createElement('div'); d.className = 'el' + (c.id === sel ? ' sel' : ''); d.dataset.id = c.id; d.dataset.n = c.nombre;
@@ -1898,6 +2275,8 @@ function dibujar(){
     d.style.padding = (c.margen * bs / 100) + 'px';
     d.style.borderRadius = (c.radio * bs / 100) + 'px';
     d.style.background = c.relleno_op > 0 ? rgba(c.relleno_color, c.relleno_op / 100) : 'transparent';
+    d.style.border = c.marco > 0 ? `${Math.max(1, c.marco * bs / 100)}px solid ${c.marco_color}` : 'none';
+    const forma = c.relleno_op > 0 || c.marco > 0;
     d.style.opacity = c.opacidad / 100;
     d.style.filter = c.sombra ? `drop-shadow(${c.sombra_x*bs/100}px ${c.sombra_y*bs/100}px ${c.sombra_blur*bs/100}px ${rgba(c.sombra_color, c.sombra_op/100)})` : 'none';
     d.style.justifyContent = {arriba: 'flex-start', medio: 'center', abajo: 'flex-end'}[c.alin_v];
@@ -1907,15 +2286,16 @@ function dibujar(){
         im.style.objectFit = c.ajuste === 'cubrir' ? 'cover' : 'contain';
         im.style.objectPosition = `${{izquierda:'left',centro:'center',derecha:'right'}[c.alin_h]} ${{arriba:'top',medio:'center',abajo:'bottom'}[c.alin_v]}`;
         d.appendChild(im); }
-      else d.classList.add('vacia');
+      else if(!forma) d.classList.add('vacia');
     } else {
       const tx = document.createElement('div'); tx.className = 'tx'; tx.textContent = textoCaja(c);
-      if(!tx.textContent) d.classList.add('vacia');
+      if(!tx.textContent && !forma) d.classList.add('vacia');
       tx.style.fontFamily = `'FX_${c.fuente}', Arial, sans-serif`;
       tx.style.fontWeight = c.negrita ? '700' : '400'; tx.style.fontStyle = c.cursiva ? 'italic' : 'normal';
       tx.style.lineHeight = c.interlineado; tx.style.letterSpacing = c.espaciado + 'em'; tx.style.wordSpacing = (c.palabras || 0) + 'em';
       tx.style.color = c.color; tx.style.textAlign = {izquierda: 'left', centro: 'center', derecha: 'right'}[c.alin_h];
       d.appendChild(tx);
+      const bordeCaja = c.marco > 0 ? Math.max(1, c.marco * bs / 100) : 0;
       const iw = d.clientWidth - 2 * (c.margen * bs / 100), ih = d.clientHeight - 2 * (c.margen * bs / 100);
       const ponerTam = s => { tx.style.fontSize = s + 'px'; tx.style.webkitTextStroke = c.borde > 0 ? `${2 * s * c.borde / 100}px ${c.borde_color}` : '0'; };
       const escala = Ws / T.ancho;   // px de pantalla por px reales
@@ -2065,6 +2445,8 @@ function pintarPanel(){
     if(c.sombra) h += fila(campoHTML({k: 'sombra_color', l: 'Color', t: 'color'}), campoHTML({k: 'sombra_op', l: 'Intensidad', t: 'range', min: 0, max: 100, u: '%'})) +
       fila(campoHTML({k: 'sombra_x', l: 'Desplaz. X', t: 'range', min: -3, max: 3, step: 0.1}), campoHTML({k: 'sombra_y', l: 'Desplaz. Y', t: 'range', min: -3, max: 3, step: 0.1})) +
       campoHTML({k: 'sombra_blur', l: 'Difuminado', t: 'range', min: 0, max: 5, step: 0.1});
+    h += `</div><div class="bloque"><b>Marco de la caja</b>` +
+      fila(campoHTML({k: 'marco', l: 'Grosor', t: 'range', min: 0, max: 5, step: 0.1}), campoHTML({k: 'marco_color', l: 'Color', t: 'color'}));
     h += `</div><div class="bloque"><b>Fondo de la caja</b>` +
       fila(campoHTML({k: 'relleno_color', l: 'Color', t: 'color'}), campoHTML({k: 'relleno_op', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'})) +
       fila(campoHTML({k: 'radio', l: 'Esquinas redondas', t: 'range', min: 0, max: 15, step: 0.25}), campoHTML({k: 'margen', l: 'Margen interior', t: 'range', min: 0, max: 10, step: 0.25})) + `</div>`;
@@ -2100,28 +2482,55 @@ function pintarPanel(){
 
 function panelFondo(pn){
   const fo = T.fondo;
-  let h = `<b style="font-size:16px">🎨 Fondo del lienzo</b><p class="nota">Toca una caja para editarla, o usa ＋ Texto / ＋ Imagen.</p>`;
-  h += fila(campoHTML({k: 'color', l: 'Color de fondo', t: 'color'}), campoHTML({k: 'opacidad', l: 'Opacidad del color', t: 'range', min: 0, max: 100, u: '%'}));
-  h += `<p class="nota">Opacidad por debajo de 100% = fondo transparente (útil para ponerlo encima de un vídeo).</p>`;
-  h += `<label>Foto de fondo</label><input type="file" accept="image/*" id="subirFondo">`;
-  if(fo.imagen) h += `<div class="acciones"><span class="chip">Foto puesta</span><button class="btn mini borde" type="button" id="quitarFondo">Quitar foto</button></div>` +
-    campoHTML({k: 'oscurecer', l: 'Oscurecer foto', t: 'range', min: 0, max: 95, u: '%'}) + campoHTML({k: 'desenfoque', l: 'Desenfocar foto', t: 'range', min: 0, max: 20, step: 0.5});
-  h += `<label class="check"><input type="checkbox" id="chkSeguras"> Mostrar zonas que tapa Instagram (Stories)</label>`;
+  let h = `<b style="font-size:16px">🎨 Fondo</b><p class="nota">Toca una caja para editarla, o usa ＋ Texto / ＋ Imagen / ＋ Forma.</p>`;
+  if(ES_PORTADA) h += `<div class="carta" style="background:var(--acento2);border:0;margin:8px 0"><b>📸 En una portada el fondo es el vídeo.</b>
+    <p class="nota" style="margin-top:4px">Este fondo va <b>encima</b> del vídeo: déjalo en 0% para verlo limpio, o súbelo un poco para oscurecerlo o teñirlo.</p>
+    <label>Vídeo o foto de prueba (solo para ver cómo queda; no se guarda)</label><input type="file" accept="video/*,image/*" id="prueba"></div>`;
+  h += `<label>Tipo de fondo</label>` + segHTML('tipo', [['color', 'Color'], ['degradado', 'Degradado'], ['imagen', 'Imagen']]);
+  if(fo.tipo === 'degradado'){
+    h += `<div class="fila3">${campoHTML({k: 'color', l: 'Color 1', t: 'color'})}${campoHTML({k: 'color2', l: 'Color 2', t: 'color'})}
+      <div><label>Color 3</label>${fo.color3 ? `<input type="color" data-k="color3">` : `<button class="btn mini borde" type="button" id="c3" style="width:100%;height:42px">＋ Añadir</button>`}</div></div>`;
+    if(fo.color3) h += `<div class="acciones" style="margin-top:6px"><button class="btn mini borde" type="button" id="q3">Quitar color 3</button></div>`;
+    h += campoHTML({k: 'angulo', l: 'Dirección', t: 'range', min: 0, max: 360, step: 5, u: '°'}) +
+      `<div class="seg" id="angulos">${[[180,'⬇'],[0,'⬆'],[90,'➡'],[270,'⬅'],[135,'↘'],[45,'↗']].map(([a,n]) => `<button type="button" data-a="${a}">${n}</button>`).join('')}</div>`;
+  } else {
+    h += campoHTML({k: 'color', l: fo.tipo === 'imagen' ? 'Color (se ve mientras no haya imagen)' : 'Color', t: 'color'});
+  }
+  h += campoHTML({k: 'opacidad', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'});
+  h += `<p class="nota">Por debajo de 100% el fondo es transparente (útil para ponerlo encima de un vídeo).</p>`;
+  if(fo.tipo === 'imagen'){
+    h += `<label>Imagen de fondo</label><input type="file" accept="image/*" id="subirFondo">`;
+    if(fo.imagen) h += `<div class="acciones"><span class="chip">Imagen puesta</span><button class="btn mini borde" type="button" id="quitarFondo">Quitar imagen</button></div>` +
+      campoHTML({k: 'oscurecer', l: 'Oscurecer', t: 'range', min: 0, max: 95, u: '%'}) + campoHTML({k: 'desenfoque', l: 'Desenfocar', t: 'range', min: 0, max: 20, step: 0.5});
+  }
   pn.innerHTML = h;
   enlazar(pn, fo);
-  $('chkSeguras').checked = verSeguras; $('chkSeguras').onchange = e => { verSeguras = e.target.checked; dibujar(); };
-  $('subirFondo').onchange = async e => { const r = await subir(e.target.files[0]); if(r){ antes(); fo.imagen = r; despues(); dibujar(); pintarPanel(); } };
+  pn.querySelectorAll('[data-a]').forEach(b => b.onclick = () => { antes(); fo.angulo = +b.dataset.a; despues(); pintarPanel(); dibujar(); });
+  const c3 = $('c3'); if(c3) c3.onclick = () => { antes(); fo.color3 = '#FFD400'; despues(); pintarPanel(); dibujar(); };
+  const q3 = $('q3'); if(q3) q3.onclick = () => { antes(); fo.color3 = ''; despues(); pintarPanel(); dibujar(); };
+  const pr = $('prueba'); if(pr) pr.onchange = e => ponerPrueba(e.target.files[0]);
+  const sf = $('subirFondo'); if(sf) sf.onchange = async e => { const r = await subir(e.target.files[0]); if(r){ antes(); fo.imagen = r; despues(); dibujar(); pintarPanel(); } };
   const q = $('quitarFondo'); if(q) q.onclick = () => { antes(); fo.imagen = ''; despues(); dibujar(); pintarPanel(); };
 }
 
+function ponerPrueba(archivo){
+  const caja = $('bgPruebaCaja'); caja.innerHTML = '';
+  if(!archivo) return;
+  const url = URL.createObjectURL(archivo);
+  const el = archivo.type.startsWith('video') ? Object.assign(document.createElement('video'), {muted: true, loop: true, autoplay: true, playsInline: true})
+                                               : document.createElement('img');
+  el.id = 'bgPrueba'; el.src = url; el.style.display = 'block'; caja.appendChild(el);
+  if(el.play) el.play().catch(() => {});
+}
 function anadir(tipo){
   antes();
-  const c = {id: nid(), tipo, nombre: tipo === 'imagen' ? 'Imagen' : 'Texto', campo: 'fijo', texto: tipo === 'texto' ? 'Texto nuevo' : '', fmt_fecha: 'largo',
+  const esForma = tipo === 'forma'; if(esForma) tipo = 'texto';
+  const c = {id: nid(), tipo, nombre: esForma ? 'Forma' : tipo === 'imagen' ? 'Imagen' : 'Texto', campo: 'fijo', texto: tipo === 'texto' && !esForma ? 'Texto nuevo' : '', fmt_fecha: 'largo',
     imagen: '', ajuste: 'contener', x: 20, y: 40, w: 60, h: tipo === 'imagen' ? 15 : 10, fuente: FUENTES[0] ? FUENTES[0].id : 'arial', tam: 7, auto: true,
     interlineado: 1.15, espaciado: 0, palabras: 0, negrita: true, cursiva: false, mayus: false, alin_h: 'centro', alin_v: 'medio', color: '#FFFFFF',
     borde: 0, borde_color: '#000000', sombra: false, sombra_color: '#000000', sombra_op: 70, sombra_x: 0.4, sombra_y: 0.4, sombra_blur: 0.8,
-    relleno_color: '#000000', relleno_op: 0, radio: 0, margen: 0, opacidad: 100};
-  T.cajas.push(c); despues(); pestana = tipo === 'imagen' ? 'imagen' : 'texto'; elegir(c.id);
+    relleno_color: esForma ? '#E8552D' : '#000000', relleno_op: esForma ? 100 : 0, radio: 0, margen: 0, marco: 0, marco_color: '#FFFFFF', opacidad: 100};
+  T.cajas.push(c); despues(); pestana = esForma ? 'estilo' : tipo === 'imagen' ? 'imagen' : 'texto'; elegir(c.id);
   $('panel').scrollIntoView({behavior: 'smooth', block: 'start'});
 }
 
