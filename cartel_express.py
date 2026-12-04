@@ -40,7 +40,7 @@ from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageEnhance, ImageFil
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.12.1"
+VERSION = "3.13.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -2758,6 +2758,10 @@ nav{margin-left:auto;display:flex;gap:4px}
 nav a{color:#C9D3F5;text-decoration:none;padding:7px 10px;border-radius:999px;font-weight:600;font-size:14px}
 nav a.on{background:rgba(255,255,255,.16);color:#fff}
 main{max-width:820px;margin:0 auto;padding:14px 12px 110px}
+.pegado{position:sticky;top:var(--cab,56px);z-index:12;background:var(--fondo);margin:0 -12px;padding:8px 12px 10px;
+  box-shadow:0 8px 10px -9px rgba(20,36,94,.35)}
+.pegado #previa{display:block!important;max-width:100%;max-height:34vh!important;margin:0 auto!important;border-radius:8px;min-height:60px;
+  background:repeating-conic-gradient(#E3E8F3 0 25%,#F4F6FB 0 50%) 50%/16px 16px}
 h1{font-size:22px;margin:6px 4px 12px}
 h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--suave);margin:22px 4px 10px}
 .carta{background:var(--carta);border:1px solid var(--linea);border-radius:var(--r);padding:14px;margin-bottom:12px}
@@ -2866,6 +2870,8 @@ function avisar(t){ const a=document.getElementById('aviso'); a.textContent=t; a
   </nav>
 </header>
 <main>{{ contenido|safe }}</main>
+<script>(function(){ const h = document.querySelector('header'); const f = () => document.documentElement.style.setProperty('--cab', h.offsetHeight + 'px');
+  f(); window.addEventListener('resize', f); })();</script>
 <div class="aviso" id="aviso"></div>
 </body></html>"""
 
@@ -3016,12 +3022,12 @@ HTML_USAR = r"""
   <h1 style="margin:0;font-size:19px">{{ t.nombre }}</h1>
 </div>
 <p class="nota">{{ pr.nombre }} · {{ t.ancho }}×{{ t.alto }}</p>
+<div class="pegado"><img id="previa" alt=""></div>
 
 <h2>Datos</h2>
 <div id="filas"></div>
 <button class="btn borde" style="width:100%" type="button" onclick="anadirFila()">＋ Añadir otra fecha (una pieza por cada una)</button>
-<button class="btn claro" style="width:100%;margin-top:10px" type="button" onclick="verPrevia()">👁️ Ver cómo queda</button>
-<img id="previa" style="display:none;max-width:100%;max-height:70vh;margin:10px auto 0;border-radius:8px" alt="">
+<p class="nota">La vista de arriba se actualiza sola mientras escribes (muestra la primera fecha).</p>
 
 <h2>Exportar imagen</h2>
 <div class="carta">
@@ -3107,10 +3113,12 @@ function filas(){ return [...document.querySelectorAll('#filas .fila-datos')].ma
 
 async function verPrevia(){
   const fd = new FormData(); fd.append('valores', JSON.stringify(filas()[0] || {}));
-  const r = await fetch(URLP + '/previa_usar', {method: 'POST', body: fd});
-  const img = $('previa'); img.src = URL.createObjectURL(await r.blob()); img.style.display = 'block';
-  img.scrollIntoView({behavior: 'smooth', block: 'center'});
+  const r = await fetch(URLP + '/previa_usar', {method: 'POST', body: fd}); if(!r.ok) return;
+  const img = $('previa'); img.src = URL.createObjectURL(await r.blob());
 }
+let _pv = null; function pedirPrevia(){ clearTimeout(_pv); _pv = setTimeout(verPrevia, 600); }
+$('filas').addEventListener('input', pedirPrevia); $('filas').addEventListener('change', pedirPrevia);
+setTimeout(verPrevia, 300);
 async function exportar(){
   avisar('Generando…');
   const fd = new FormData(); fd.append('tipo', tipo); fd.append('filas', JSON.stringify(filas()));
@@ -3183,7 +3191,7 @@ HTML_PORTADA = r"""
 <label class="subir" id="cajaVideo"><input type="file" id="video" accept="video/*,image/*"><span id="txtVideo">🎬 Elegir el vídeo del reel (o una foto)</span></label>
 <p class="nota">El vídeo no se sube entero: solo se envía el fotograma que elijas.</p>
 
-<div class="carta" style="margin-top:12px">
+<div class="pegado" style="margin-top:12px">
   <div id="visor"><div id="vacio">Elige un vídeo para ver la portada</div><img id="capa" alt="" style="display:none"><div class="guias" id="guias"></div></div>
   <div class="tiempo">
     <button class="btn borde" type="button" onclick="paso(-1)">◀</button>
@@ -3232,7 +3240,7 @@ seg('segTam', v => { tam = v; $('medidas').style.display = v === 'personal' ? 'g
 seg('segTipo', v => tipo = v);
 
 function medirVisor(){
-  const v = $('visor'), maxW = v.parentElement.clientWidth, maxH = window.innerHeight * 0.6;
+  const v = $('visor'), maxW = v.parentElement.clientWidth, maxH = window.innerHeight * 0.34;
   let w = maxW, h = w * T.alto / T.ancho; if(h > maxH){ h = maxH; w = h * T.ancho / T.alto; }
   v.style.width = Math.round(w) + 'px'; v.style.height = Math.round(h) + 'px';
 }
@@ -3350,6 +3358,12 @@ HTML_ANIM_USAR = r"""
 </div>
 <p class="nota">{{ pr.nombre }} · {{ t.ancho }}×{{ t.alto }} · {{ t.duracion }} s{% if t.musica %} · 🎵 con música{% endif %}</p>
 
+<div class="pegado"><img id="previa" alt="">
+  <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
+    <input type="range" id="barra" min="0" max="{{ t.duracion }}" step="0.05" style="flex:1;margin:0">
+    <span class="chip" id="instante">0,0 s</span>
+  </div></div>
+
 {% if t.fondo.tipo == 'imagen' and t.fondo.fotos %}
 <h2>Fotos del fondo</h2>
 <div class="carta">
@@ -3376,11 +3390,7 @@ HTML_ANIM_USAR = r"""
 
 <h2>Foto de un instante (portada)</h2>
 <div class="carta">
-  <img id="previa" alt="" style="display:block;max-width:100%;max-height:55vh;margin:0 auto;border-radius:8px;background:repeating-conic-gradient(#E3E8F3 0 25%,#F4F6FB 0 50%) 50%/16px 16px">
-  <div style="display:flex;gap:8px;align-items:center;margin-top:10px">
-    <input type="range" id="barra" min="0" max="{{ t.duracion }}" step="0.05" style="flex:1">
-    <span class="chip" id="instante">0,0 s</span>
-  </div>
+  <p class="nota" style="margin-top:0">Exporta como foto el instante que ves arriba (muévelo con la barra).</p>
   <label>Formato</label>
   <div class="seg" id="segTipo"><button type="button" data-v="jpg" class="on">JPG</button><button type="button" data-v="png">PNG</button></div>
   <button class="btn" style="width:100%;margin-top:12px" type="button" onclick="exportarFoto()">📸 Exportar esta foto</button>
@@ -3478,6 +3488,8 @@ HTML_CIERRE_USAR = r"""
 </div>
 <p class="nota">{{ pr.nombre }} · cierre de {{ t.duracion }} s{% if t.cierre_video %} · 🎞 con vídeo de cierre{% endif %}{% if t.musica %} · 🎵 con música{% endif %}</p>
 
+<div class="pegado"><img id="previa" alt=""></div>
+
 <h2>Tu vídeo</h2>
 <div class="carta">
   <label class="subir" id="cajaVideo"><input type="file" id="video" accept="video/*"><span id="txtVideo">📹 Elegir el vídeo montado</span></label>
@@ -3516,8 +3528,7 @@ HTML_CIERRE_USAR = r"""
 <h2>Datos</h2>
 <div id="filas"></div>
 <button class="btn borde" style="width:100%" type="button" onclick="anadirFila()">＋ Otra fecha (un vídeo por cada una)</button>
-<button class="btn claro" style="width:100%;margin-top:10px" type="button" onclick="verPrevia()">👁️ Ver cómo queda el cierre</button>
-<img id="previa" alt="" style="display:none;max-width:100%;max-height:60vh;margin:10px auto 0;border-radius:8px;background:repeating-conic-gradient(#E3E8F3 0 25%,#F4F6FB 0 50%) 50%/16px 16px">
+<p class="nota">La vista de arriba muestra cómo queda el cierre y se actualiza sola mientras escribes.</p>
 
 <button class="btn grande" style="margin-top:16px" id="bVideo" type="button" onclick="generar()">🎬 Generar vídeo con el cierre</button>
 <div id="resVideo"></div>
@@ -3586,9 +3597,11 @@ async function verPrevia(){
   const fd = new FormData(); fd.append('valores', JSON.stringify(filas()[0] || {}));
   fd.append('t', Math.min(T.duracion - 0.05, Math.max(0, ...T.cajas.map(c => +c.anim.entra + Math.max(+c.anim.ent_dur, c.anim.texto !== 'no' ? +c.anim.texto_dur : 0))) + 0.05));
   anadirFotos(fd); const r = await fetch(URLP + '/fotograma', {method: 'POST', body: fd}); if(!r.ok) return;
-  const img = $('previa'); img.src = URL.createObjectURL(await r.blob()); img.style.display = 'block';
-  img.scrollIntoView({behavior: 'smooth', block: 'center'});
+  const img = $('previa'); img.src = URL.createObjectURL(await r.blob());
 }
+let _pv = null; function pedirPrevia(){ clearTimeout(_pv); _pv = setTimeout(verPrevia, 600); }
+$('filas').addEventListener('input', pedirPrevia); $('filas').addEventListener('change', pedirPrevia);
+setTimeout(verPrevia, 300);
 function generar(){
   const f = $('video').files[0]; if(!f){ alert('Primero elige el vídeo.'); return; }
   const fd = new FormData(); fd.append('video', f); fd.append('filas', JSON.stringify(filas())); fd.append('modo', modo);
@@ -3740,47 +3753,96 @@ main{padding-top:8px}
 .linea .bar i{position:absolute;top:0;bottom:0;background:rgba(0,0,0,.18)}
 .linea .cab{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--tinta);pointer-events:none}
 #esc.pausa .el.fuera{opacity:.18!important;outline:1px dashed rgba(255,255,255,.7)}
+body{overflow:hidden}
+#ed{position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;background:var(--fondo)}
+#edTop{display:flex;gap:6px;align-items:center;padding:8px 10px;padding-top:calc(8px + env(safe-area-inset-top));background:var(--noche)}
+#edTop input{flex:1;min-width:0;margin:0;background:rgba(255,255,255,.12);border:0;color:#fff;font-weight:700;padding:9px 10px;border-radius:9px}
+.ib{flex:0 0 auto;min-width:38px;height:38px;border:0;border-radius:10px;background:rgba(255,255,255,.12);color:#fff;font:inherit;font-size:18px;
+  cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-decoration:none;padding:0 9px}
+.ib.g{background:var(--amarillo);color:var(--noche)}
+.ib.u{background:var(--acento);font-size:14px;font-weight:700}
+#zona{flex:1;min-height:0;position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden}
+#capaSelec{position:absolute;pointer-events:none;z-index:3}
+#capaSelec #marco{pointer-events:auto}
+#flota{position:absolute;display:none;z-index:5;background:#fff;border-radius:99px;box-shadow:0 2px 12px rgba(20,36,94,.3);padding:3px;gap:0}
+#flota button{border:0;background:none;width:40px;height:36px;border-radius:99px;font-size:17px;cursor:pointer;color:var(--tinta)}
+#flota button:active{background:var(--acento2)}
+#tira{display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--carta);border-top:1px solid var(--linea)}
+#tira input{flex:1;margin:0;height:30px}
+#tira #bPlay{width:42px;height:36px;border:0;border-radius:10px;background:var(--acento);color:#fff;font-size:16px;cursor:pointer}
+#tira #tiempoT{font-size:13px;font-weight:700;min-width:44px;text-align:right}
+#tira .ib,.hcab .ib{background:var(--acento2);color:var(--acento)}
+#hoja{display:none;flex-direction:column;flex:0 0 auto;max-height:46vh;background:var(--carta);border-radius:16px 16px 0 0;
+  box-shadow:0 -3px 14px rgba(20,36,94,.13);position:relative;z-index:2}
+#hoja.abierta{display:flex}
+.hcab{display:flex;align-items:center;justify-content:space-between;padding:8px 12px 2px}
+.hcab b{font-size:15px}
+#panel{overflow-y:auto;padding:0 14px 14px;overscroll-behavior:contain}
+#panel > label:first-child{margin-top:4px}
+#barra{display:flex;gap:2px;overflow-x:auto;background:var(--carta);border-top:1px solid var(--linea);
+  padding:6px 6px calc(6px + env(safe-area-inset-bottom));scrollbar-width:none;flex:0 0 auto}
+#barra::-webkit-scrollbar{display:none}
+#barra button{flex:0 0 auto;min-width:62px;border:0;background:none;border-radius:10px;padding:5px 4px;display:flex;flex-direction:column;
+  align-items:center;gap:1px;font:inherit;font-size:11.5px;font-weight:700;color:var(--tinta);cursor:pointer;white-space:nowrap}
+#barra button .ic{font-size:21px;line-height:1.15}
+#barra button.on{background:var(--acento2);color:var(--acento)}
+#barra .sep{flex:0 0 1px;background:var(--linea);margin:8px 3px}
+.rejilla{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:8px}
+.rejilla button{display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 2px;border:1px solid var(--linea);border-radius:10px;background:var(--campo);font:inherit;font-size:11.5px;cursor:pointer;color:var(--tinta)}
+.rejilla button span{font-size:24px;line-height:1.1}
+.rejilla button.on{border-color:var(--acento);background:var(--acento2);color:var(--acento)}
+.fuentes{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;margin-top:10px}
+.fuentes button{padding:10px 8px;border:1px solid var(--linea);border-radius:10px;background:var(--campo);font-size:17px;cursor:pointer;color:var(--tinta);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fuentes button.on{border-color:var(--acento);background:var(--acento2)}
+.miniImg{background:repeating-conic-gradient(#d6dbe8 0 25%,#eef1f8 0 50%) 50%/16px 16px;border-radius:10px;padding:6px;margin-top:6px;text-align:center}
+.miniImg img{max-height:90px;max-width:100%}
+.listaCapas .capa{display:flex;align-items:center;gap:6px;padding:6px 8px;border:1px solid var(--linea);border-radius:10px;margin-top:6px;background:var(--campo)}
+.listaCapas .capa.on{border-color:var(--acento);background:var(--acento2)}
+.listaCapas .nm{flex:1;font-weight:600;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.listaCapas button{width:36px;height:32px;border:1px solid var(--linea);border-radius:8px;background:#fff;cursor:pointer}
+.listaCapas button:disabled{opacity:.3}
+#realModal{position:fixed;inset:0;z-index:90;background:rgba(10,16,40,.9);display:none;flex-direction:column;align-items:center;justify-content:center;padding:16px}
+#realModal img{max-width:100%;max-height:82vh;border-radius:6px;display:block}
+#realModal p{color:#fff;font-size:14px}
+@media (min-width:900px){ #hoja{max-width:720px;width:100%;margin:0 auto} }
 </style>
 
-<div class="cab">
-  <a class="btn mini borde" href="/p/{{ pr.id }}">←</a>
-  <input type="text" id="nombre" placeholder="Nombre de la pieza">
-  <span class="chip" style="white-space:nowrap">{{ t.ancho }}×{{ t.alto }}</span>
+<div id="ed">
+  <div id="edTop">
+    <a class="ib" href="/p/{{ pr.id }}" title="Volver al proyecto">←</a>
+    <input type="text" id="nombre" placeholder="Nombre de la pieza">
+    <button class="ib" type="button" onclick="deshacer()" title="Deshacer">↶</button>
+    <button class="ib" type="button" onclick="rehacer()" title="Rehacer">↷</button>
+    <button class="ib g" type="button" onclick="guardar()" title="Guardar">💾</button>
+    <button class="ib u" type="button" onclick="guardar(true)" title="Guardar y usar">Usar ▶</button>
+  </div>
+  <div id="zona">
+    <div id="esc" class="editando">
+      <div id="bgPruebaCaja"></div><div id="bgColor"></div><div id="bgImg"></div><div id="bgImg2"></div><div id="bgVelo"></div>
+      <div class="guias" id="guias"></div>
+      <div class="guia" id="guiaV"></div><div class="guia" id="guiaH"></div>
+    </div>
+    <div id="flota">
+      <button type="button" onclick="duplicarSel()" title="Duplicar">⧉</button>
+      <button type="button" onclick="capaSel('subir')" title="Subir una capa">⬆</button>
+      <button type="button" onclick="capaSel('bajar')" title="Bajar una capa">⬇</button>
+      <button type="button" onclick="borrarSel()" title="Borrar" style="color:var(--mal)">🗑</button>
+      <button type="button" onclick="elegir(null)" title="Soltar">✕</button>
+    </div>
+  </div>
+  {% if t.tipo in ('animacion', 'cierre') %}
+  <div id="tira">
+    <button type="button" id="bPlay" onclick="reproducir()">▶</button>
+    <input type="range" id="barraT" min="0" step="0.01" value="0">
+    <span id="tiempoT">0,0 s</span>
+    <button class="ib" type="button" onclick="abrir('tiempo')" title="Línea de tiempo">🎞</button>
+  </div>
+  <audio id="audioPrevia" preload="auto"></audio>
+  {% endif %}
+  <div id="hoja"><div class="hcab"><b id="hojaTit"></b><button class="ib" type="button" onclick="cerrarHoja()" title="Cerrar">✓</button></div><div id="panel"></div></div>
+  <div id="barra"></div>
 </div>
-<div class="herr">
-  <button class="btn mini claro" type="button" onclick="anadir('texto')">＋ Texto</button>
-  <button class="btn mini claro" type="button" onclick="anadir('imagen')">＋ Imagen</button>
-  <button class="btn mini claro" type="button" onclick="panelFormas()">＋ Forma</button>
-  <button class="btn mini borde" type="button" onclick="elegir(null)">🎨 Fondo</button>
-  <button class="btn mini borde" type="button" id="bGuias" onclick="alternarGuias()">📐 Guías</button>
-  <button class="btn mini borde" type="button" onclick="deshacer()">↶ Deshacer</button>
-  <button class="btn mini borde" type="button" onclick="verReal()">👁️ Real</button>
-  {% if t.tipo in ('animacion', 'cierre') %}<button class="btn mini borde" type="button" onclick="panelMusica()">🎵 Música</button>
-  <button class="btn mini claro" type="button" onclick="panelEstilos()">✨ Estilos</button>{% endif %}
-</div>
-<div id="zona"><div id="esc" class="editando">
-  <div id="bgPruebaCaja"></div><div id="bgColor"></div><div id="bgImg"></div><div id="bgImg2"></div><div id="bgVelo"></div>
-  <div class="guias" id="guias"></div>
-  <div class="guia" id="guiaV"></div><div class="guia" id="guiaH"></div>
-</div></div>
-{% if t.tipo in ('animacion', 'cierre') %}
-<div class="transporte">
-  <button class="btn" type="button" id="bPlay" onclick="reproducir()">▶</button>
-  <input type="range" id="barraT" min="0" step="0.01" value="0">
-  <span class="chip" id="tiempoT">0,0 s</span>
-</div>
-<div class="carta linea" id="linea"></div>
-<audio id="audioPrevia" preload="auto"></audio>
-{% endif %}
-<div class="capas" id="capas"></div>
-<img id="real" alt="">
-
-<div class="carta" id="panel" style="margin-top:10px"></div>
-
-<div class="fija"><div>
-  <button class="btn grande" onclick="guardar()" style="flex:2">💾 Guardar</button>
-  <button class="btn" onclick="guardar(true)">▶ Usar</button>
-</div></div>
+<div id="realModal" onclick="this.style.display='none'"><img id="real" alt=""><p>Así queda de verdad · toca para cerrar</p></div>
 
 <script>
 let T = {{ t|tojson }};
@@ -3796,13 +3858,16 @@ const esc = $('esc');
 /* Marco de selección: va por encima de todo, pero la caja elegida se queda en su capa (así no tapa a las de arriba) */
 const marco = document.createElement('div'); marco.id = 'marco';
 marco.innerHTML = '<span class="asa"></span><span class="rot">⟳</span><span class="chip-giro"></span>';
-esc.appendChild(marco);
+const capaSelec = document.createElement('div'); capaSelec.id = 'capaSelec'; capaSelec.appendChild(marco);
+$('zona').appendChild(capaSelec);   /* fuera del lienzo, para que los tiradores no se corten en los bordes */
 const elSel = () => sel ? esc.querySelector(`.el[data-id="${sel}"]`) : null;
 function syncMarco(){
   const d = elSel();
-  if(!d){ marco.style.display = 'none'; return; }
+  if(!d){ marco.style.display = 'none'; syncFlota(); return; }
   marco.style.display = 'block';
+  Object.assign(capaSelec.style, {left: esc.offsetLeft + 'px', top: esc.offsetTop + 'px', width: esc.clientWidth + 'px', height: esc.clientHeight + 'px'});
   for(const k of ['left', 'top', 'width', 'height', 'transform']) marco.style[k] = d.style[k];
+  syncFlota();
 }
 const DIAS = ['lunes','martes','miércoles','jueves','viernes','sábado','domingo'];
 const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
@@ -4064,16 +4129,19 @@ function textoCaja(c){
 }
 
 /* ---------- historial (deshacer) ---------- */
-const hist = []; let ultimo = JSON.stringify(T), tHist = 0;
-function antes(){ const ahora = Date.now(); if(ahora - tHist > 700){ if(hist[hist.length-1] !== ultimo) hist.push(ultimo); if(hist.length > 60) hist.shift(); } tHist = ahora; }
+const hist = [], futuro = []; let ultimo = JSON.stringify(T), tHist = 0;
+function antes(){ const ahora = Date.now(); if(ahora - tHist > 700){ if(hist[hist.length-1] !== ultimo) hist.push(ultimo); if(hist.length > 60) hist.shift(); } tHist = ahora; futuro.length = 0; }
 function despues(){ ultimo = JSON.stringify(T); sucio = true; }
+function rehacer(){ if(!futuro.length){ avisar('Nada que rehacer'); return; }
+  hist.push(ultimo); T = JSON.parse(futuro.pop()); ultimo = JSON.stringify(T); sucio = true; tHist = 0;
+  if(sel && !T.cajas.find(c => c.id === sel)) sel = null; $('nombre').value = T.nombre; dibujar(); pintarPanel(); }
 function deshacer(){ if(!hist.length){ avisar('Nada que deshacer'); return; }
-  T = JSON.parse(hist.pop()); ultimo = JSON.stringify(T); sucio = true;
+  futuro.push(JSON.stringify(T)); T = JSON.parse(hist.pop()); ultimo = JSON.stringify(T); sucio = true; tHist = 0;
   if(sel && !T.cajas.find(c => c.id === sel)) sel = null; $('nombre').value = T.nombre; dibujar(); pintarPanel(); }
 
 /* ---------- escenario ---------- */
 function medir(){
-  const maxW = $('zona').clientWidth, maxH = window.innerHeight * 0.55;
+  const z = $('zona'), maxW = Math.max(60, z.clientWidth - 24), maxH = Math.max(60, z.clientHeight - 24);
   let w = maxW, h = w * T.alto / T.ancho; if(h > maxH){ h = maxH; w = h * T.ancho / T.alto; }
   esc.style.width = Math.round(w) + 'px'; esc.style.height = Math.round(h) + 'px';
 }
@@ -4090,7 +4158,6 @@ function dibujar(){
     $('bgImg').style.filter = conImg && fo.desenfoque > 0 ? `blur(${bs * fo.desenfoque / 200}px)` : '';
   }
   $('bgVelo').style.opacity = conImg ? fo.oscurecer / 100 : 0;
-  $('bGuias').classList.toggle('on', verGuias);
   if(verGuias) pintarGuias($('guias'), T.formato, T.ancho, T.alto); else $('guias').innerHTML = '';
   esc.querySelectorAll('.el').forEach(e => e.remove());
   T.cajas.forEach(c => {
@@ -4150,7 +4217,7 @@ function girable(rot, chip){
     antes();
     const r = d.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
     rot.setPointerCapture(ev.pointerId);
-    chip.style.display = 'block';
+    chip.style.display = 'block'; _arrastrando = true; $('flota').style.display = 'none';
     const mover = e => {
       let a = Math.atan2(e.clientY - cy, e.clientX - cx) * 180 / Math.PI + 90;
       a = ((a + 180) % 360 + 360) % 360 - 180;
@@ -4161,7 +4228,7 @@ function girable(rot, chip){
       syncMarco();
     };
     const fin = () => { rot.removeEventListener('pointermove', mover); rot.removeEventListener('pointerup', fin); rot.removeEventListener('pointercancel', fin);
-      chip.style.display = 'none'; despues(); dibujar(); pintarPanel(); };
+      chip.style.display = 'none'; _arrastrando = false; despues(); dibujar(); pintarPanel(); };
     rot.addEventListener('pointermove', mover); rot.addEventListener('pointerup', fin); rot.addEventListener('pointercancel', fin);
   });
 }
@@ -4185,6 +4252,7 @@ function moverCaja(ev, c, d, cap){
     const redim = ev.target.classList.contains('asa');
     const sx = ev.clientX, sy = ev.clientY, x0 = c.x, y0 = c.y, w0 = c.w, h0 = c.h;
     cap.setPointerCapture(ev.pointerId);
+    _arrastrando = true; $('flota').style.display = 'none';
     const mover = e => {
       const dx = (e.clientX - sx) / Ws * 100, dy = (e.clientY - sy) / Hs * 100;
       let gv = null, gh = null;
@@ -4204,25 +4272,19 @@ function moverCaja(ev, c, d, cap){
     };
     const fin = () => {
       cap.removeEventListener('pointermove', mover); cap.removeEventListener('pointerup', fin); cap.removeEventListener('pointercancel', fin);
+      _arrastrando = false;
       $('guiaV').style.display = $('guiaH').style.display = 'none'; despues(); dibujar(); pintarPanel();
     };
     cap.addEventListener('pointermove', mover); cap.addEventListener('pointerup', fin); cap.addEventListener('pointercancel', fin);
   }
 }
 esc.addEventListener('pointerdown', ev => { if(!ev.target.closest('.el') && !ev.target.closest('#marco')) elegir(null); });
+$('zona').addEventListener('pointerdown', ev => { if(ev.target.id === 'zona' && sel) elegir(null); });
 
 function elegir(id, redibujar = true){
   sel = id; esc.querySelectorAll('.el').forEach(e => e.classList.toggle('sel', e.dataset.id === id));
-  if(id){ const c = T.cajas.find(x => x.id === id); if(c && c.tipo === 'imagen' && pestana === 'texto') pestana = 'imagen'; if(c && c.tipo === 'texto' && pestana === 'imagen') pestana = 'texto'; }
-  pintarCapas(); pintarPanel(); if(redibujar) dibujar(); else syncMarco();
+  pintarPanel(); if(redibujar) dibujar(); else syncMarco();
 }
-function pintarCapas(){
-  const l = $('capas'); l.innerHTML = '';
-  [...T.cajas].reverse().forEach(c => { const b = document.createElement('button'); b.type = 'button';
-    b.textContent = (c.tipo === 'imagen' ? '🖼️ ' : (c.campo === 'fijo' ? '🔤 ' : '✏️ ')) + (c.nombre || 'Caja');
-    b.className = c.id === sel ? 'on' : ''; b.onclick = () => elegir(c.id); l.appendChild(b); });
-}
-
 /* ---------- panel ---------- */
 const opFuentes = () => FUENTES.map(f => [f.id, f.nombre]);
 function campoHTML(d){
@@ -4263,147 +4325,270 @@ function enlazar(pn, obj, reconstruir = []){
   });
 }
 
-function pintarPanel(){
-  const pn = $('panel');
-  const c = T.cajas.find(x => x.id === sel);
-  if(!c) return panelFondo(pn);
-  const img = c.tipo === 'imagen';
-  const tabs = (img ? [['imagen', 'Imagen'], ['estilo', 'Estilo'], ['posicion', 'Posición']]
-                    : [['texto', 'Texto'], ['estilo', 'Estilo'], ['posicion', 'Posición']]).concat(ES_ANIM ? [['anim', '🎬']] : []);
-  if(!tabs.find(t => t[0] === pestana)) pestana = tabs[0][0];
-  let h = `<div class="pestanas">${tabs.map(([k, n]) => `<button type="button" data-tab="${k}" class="${pestana === k ? 'on' : ''}">${n}</button>`).join('')}</div>`;
+/* ================= HERRAMIENTAS (barra de abajo) Y HOJA DE AJUSTES ================= */
+let herr = null, _ctxBarra = '', _herrHoja = null;
+const esFormaCaja = c => c.tipo === 'texto' && ((c.forma && c.forma !== 'rect') || (c.relleno_op > 0 && c.campo === 'fijo' && !(c.texto || '').trim()));
+function contexto(){ const c = T.cajas.find(x => x.id === sel); return !c ? 'fondo' : c.tipo === 'imagen' ? 'imagen' : esFormaCaja(c) ? 'forma' : 'texto'; }
+function listaHerr(ctx){
+  const anim = ES_ANIM ? [['anim', '🎬', 'Animación']] : [];
+  if(ctx === 'fondo') return [['+texto', '🔤', 'Texto'], ['+imagen', '🖼️', 'Imagen'], ['formas', '⬛', 'Forma'], '|', ['fondo', '🎨', 'Fondo'],
+    ...(T.fondo.tipo === 'imagen' ? [['fxfondo', '✨', 'Efectos']] : []),
+    ...(ES_CIERRE ? [['cierre', '🔚', 'Cierre']] : []), ...(ES_PORTADA ? [['prueba', '📸', 'Prueba']] : []),
+    ...(ES_ANIM ? [['estilos', '🪄', 'Estilos'], ['musica', '🎵', 'Música'], ['tiempo', '⏱️', 'Tiempo']] : []),
+    '|', ['capas', '🗂️', 'Capas'], ['guias', '📐', 'Guías'], ['real', '👁️', 'Ver real']];
+  if(ctx === 'texto') return [['texto', '✏️', 'Texto'], ['fuente', '🔤', 'Fuente'], ['tam', '🔠', 'Tamaño'], ['color', '🎨', 'Color'], ['formato', '☰', 'Formato'],
+    ['borde', '🖍️', 'Contorno'], ['sombra', '🌑', 'Sombra'], ['caja', '⬛', 'Caja'], ['pos', '📍', 'Posición'], ...anim];
+  if(ctx === 'forma') return [['forma', '⬛', 'Forma'], ['relleno', '🎨', 'Relleno'], ['marco', '🔲', 'Contorno'], ['sombra', '🌑', 'Sombra'], ['pos', '📍', 'Posición'],
+    ...anim, '|', ['texto', '✏️', 'Texto dentro'], ['fuente', '🔤', 'Fuente'], ['tam', '🔠', 'Tamaño'], ['color', '🖌️', 'Color texto'], ['formato', '☰', 'Formato']];
+  return [['imagen', '🖼️', 'Imagen'], ['ajuste', '✂️', 'Ajuste'], ['efectos', '✨', 'Efectos'], ['opac', '🌗', 'Opacidad'], ['marco', '🔲', 'Marco'],
+    ['sombra', '🌑', 'Sombra'], ['pos', '📍', 'Posición'], ...anim];
+}
+const ACCIONES = {'+texto': () => anadir('texto'), '+imagen': () => anadir('imagen'), guias: () => { alternarGuias(); pintarBarra(); }, real: () => verReal()};
+function abrir(id){
+  if(ACCIONES[id]) return ACCIONES[id]();
+  herr = herr === id ? null : id; pintarPanel();
+}
+function cerrarHoja(){ herr = null; pintarPanel(); }
+function pintarPanel(){ pintarBarra(); pintarHoja(); }
+function pintarBarra(){
+  const b = $('barra'), ctx = contexto(), x = ctx === _ctxBarra ? b.scrollLeft : 0;
+  b.innerHTML = listaHerr(ctx).map(h => h === '|' ? '<span class="sep"></span>' :
+    `<button type="button" data-h="${h[0]}" class="${herr === h[0] || (h[0] === 'guias' && verGuias) ? 'on' : ''}"><span class="ic">${h[1]}</span>${h[2]}</button>`).join('');
+  b.querySelectorAll('[data-h]').forEach(x => x.onclick = () => abrir(x.dataset.h));
+  b.scrollLeft = x; _ctxBarra = ctx;
+}
+function pintarHoja(){
+  const pn = $('panel'), hoja = $('hoja'), c = T.cajas.find(x => x.id === sel);
+  const def = listaHerr(contexto()).find(x => x !== '|' && x[0] === herr);
+  if(!herr || !def || !HOJAS[herr]){ herr = null; _herrHoja = null; hoja.classList.remove('abierta'); pn.innerHTML = ''; return; }
+  const mismo = _herrHoja === herr + (c ? c.id : ''), sc = pn.scrollTop;
+  hoja.classList.add('abierta'); $('hojaTit').textContent = def[1] + ' ' + def[2];
+  HOJAS[herr](pn, c);
+  pn.querySelectorAll('[data-tg]').forEach(b => { const k = b.dataset.tg; b.classList.toggle('on', !!c[k]);
+    b.onclick = () => { antes(); c[k] = !c[k]; despues(); pintarPanel(); dibujar(); }; });
+  pn.scrollTop = mismo ? sc : 0; _herrHoja = herr + (c ? c.id : '');
+}
 
-  if(pestana === 'texto'){
-    h += campoHTML({k: 'campo', l: '¿Qué es esta caja?', t: 'select', o: [['fijo', '🔤 Texto fijo (siempre igual)'], ['texto', '✏️ Campo a rellenar al usar'], ['fecha', '📅 Fecha a rellenar'], ['hora', '🕘 Hora a rellenar']]});
+/* --- menú flotante sobre la caja elegida --- */
+function syncFlota(){
+  const f = $('flota'), d = elSel();
+  if(!d || _arrastrando){ f.style.display = 'none'; return; }
+  f.style.display = 'flex';
+  const z = $('zona').getBoundingClientRect(), r = marco.getBoundingClientRect(), fw = f.offsetWidth, fh = f.offsetHeight;
+  let top = r.top - z.top - fh - 48;
+  if(top < 4) top = r.bottom - z.top + 16;
+  if(top + fh > z.height - 4) top = Math.max(4, Math.min(z.height - fh - 4, r.top - z.top + 8));
+  const left = Math.min(z.width - fw - 6, Math.max(6, r.left - z.left + r.width / 2 - fw / 2));
+  f.style.left = left + 'px'; f.style.top = top + 'px';
+}
+let _arrastrando = false;
+function duplicarSel(){ const c = T.cajas.find(x => x.id === sel); if(!c) return; antes(); const n = JSON.parse(JSON.stringify(c)); n.id = nid(); n.y = r1(n.y + 3); n.x = r1(n.x + 3);
+  T.cajas.push(n); despues(); elegir(n.id); avisar('Caja duplicada'); }
+function borrarSel(){ const c = T.cajas.find(x => x.id === sel); if(!c) return; antes(); T.cajas = T.cajas.filter(x => x.id !== c.id); despues(); elegir(null); avisar('Caja borrada (↶ para deshacer)'); }
+function capaSel(dir){ const c = T.cajas.find(x => x.id === sel); if(!c) return; antes(); const i = T.cajas.indexOf(c); T.cajas.splice(i, 1);
+  const n = {frente: T.cajas.length, fondo: 0, subir: Math.min(T.cajas.length, i + 1), bajar: Math.max(0, i - 1)}[dir];
+  T.cajas.splice(n, 0, c); despues(); dibujar(); pintarCapas();
+  avisar({frente: 'Al frente', fondo: 'Al fondo', subir: 'Una capa arriba', bajar: 'Una capa abajo'}[dir]); }
+
+/* --- piezas reutilizables de las hojas --- */
+const OPS_FORMA_TXT = [['rect', '▭', 'Rectángulo'], ['elipse', '⬭', 'Círculo'], ['linea', '─', 'Línea'], ['triangulo', '△', 'Triángulo'],
+  ['estrella', '☆', 'Estrella'], ['flecha', '➜', 'Flecha'], ['bocadillo', '💬', 'Bocadillo']];
+const rejillaFormas = (ops, actual) => `<div class="rejilla">` + ops.map(([k, ic, n]) =>
+  `<button type="button" data-f="${k}" class="${actual === k ? 'on' : ''}"><span>${ic}</span>${n}</button>`).join('') + `</div>`;
+const capasHTML = () => `<label>Capa</label><div class="acciones" style="margin-top:0">
+  <button class="btn mini borde" type="button" data-capa="frente">⤒ Al frente</button><button class="btn mini borde" type="button" data-capa="subir">↑ Subir</button>
+  <button class="btn mini borde" type="button" data-capa="bajar">↓ Bajar</button><button class="btn mini borde" type="button" data-capa="fondo">⤓ Al fondo</button></div>`;
+function enlazarCapas(pn){ pn.querySelectorAll('[data-capa]').forEach(b => b.onclick = () => capaSel(b.dataset.capa)); }
+
+const HOJAS = {
+  /* ---------- caja de texto ---------- */
+  texto(pn, c){
+    let h = campoHTML({k: 'campo', l: '¿Qué es esta caja?', t: 'select', o: [['fijo', '🔤 Texto fijo (siempre igual)'], ['texto', '✏️ Campo a rellenar al usar'], ['fecha', '📅 Fecha a rellenar'], ['hora', '🕘 Hora a rellenar']]});
+    if(c.campo === 'fecha') h += campoHTML({k: 'fmt_fecha', l: 'Cómo se escribe la fecha', t: 'select', o: [['largo', 'Sábado 12 de diciembre'], ['corto', 'Sáb 12 dic'], ['numerico', '12/12/2026']]}) +
+      campoHTML({k: 'texto', l: 'Fecha de ejemplo (AAAA-MM-DD, opcional)', t: 'text', ph: '2026-12-12'});
+    else if(c.campo === 'hora') h += campoHTML({k: 'texto', l: 'Hora de ejemplo (opcional)', t: 'text', ph: '21:00'});
+    else h += campoHTML({k: 'texto', l: c.campo === 'fijo' ? 'Texto' : 'Texto de ejemplo / por defecto', t: 'area'});
     if(c.campo !== 'fijo') h += campoHTML({k: 'nombre', l: 'Nombre del campo (así aparece al rellenar)', t: 'text'});
-    if(c.campo === 'fecha'){
-      h += campoHTML({k: 'fmt_fecha', l: 'Cómo se escribe la fecha', t: 'select', o: [['largo', 'Sábado 12 de diciembre'], ['corto', 'Sáb 12 dic'], ['numerico', '12/12/2026']]});
-      h += campoHTML({k: 'texto', l: 'Fecha de ejemplo (AAAA-MM-DD, opcional)', t: 'text', ph: '2026-12-12'});
-    } else if(c.campo === 'hora'){
-      h += campoHTML({k: 'texto', l: 'Hora de ejemplo (opcional)', t: 'text', ph: '21:00'});
-    } else h += campoHTML({k: 'texto', l: c.campo === 'fijo' ? 'Texto' : 'Texto de ejemplo / por defecto', t: 'area'});
-    h += campoHTML({k: 'fuente', l: 'Fuente', t: 'select', o: opFuentes()});
-    h += `<div class="estilos"><button type="button" data-tg="negrita" style="font-weight:800">B</button><button type="button" data-tg="cursiva" style="font-style:italic;font-family:serif">I</button><button type="button" data-tg="mayus">AA</button></div>`;
-    h += campoHTML({k: 'tam', l: c.auto ? 'Tamaño máximo' : 'Tamaño', t: 'range', min: 0.5, max: 40, step: 0.25});
-    h += campoHTML({k: 'auto', t: 'check', l2: 'Ajustar el texto a la caja (crece o encoge según lo largo que sea)'});
-    h += fila(campoHTML({k: 'color', l: 'Color', t: 'color'}), campoHTML({k: 'opacidad', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'}));
-    h += `<label>Alineación del texto</label>` + segHTML('alin_h', [['izquierda', '⬅'], ['centro', '↔'], ['derecha', '➡']]) +
-         `<div style="height:6px"></div>` + segHTML('alin_v', [['arriba', '⬆ Arriba'], ['medio', '↕ Medio'], ['abajo', '⬇ Abajo']]);
-  }
-  if(pestana === 'imagen'){
-    h += campoHTML({k: 'nombre', l: 'Nombre', t: 'text'});
-    h += `<label>Imagen (PNG transparente es lo ideal para logos)</label><input type="file" accept="image/*" id="subirImg">`;
-    h += `<label>Ajuste</label>` + segHTML('ajuste', [['contener', 'Entera'], ['cubrir', 'Rellenar caja']]);
-    h += `<label>Colocación dentro de la caja</label>` + segHTML('alin_h', [['izquierda', '⬅'], ['centro', '↔'], ['derecha', '➡']]) +
-         `<div style="height:6px"></div>` + segHTML('alin_v', [['arriba', '⬆'], ['medio', '↕'], ['abajo', '⬇']]);
-    h += campoHTML({k: 'opacidad', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'});
-    if(c.imagen) h += efectosHTML(c);
-  }
-  if(pestana === 'estilo'){
-    h += campoHTML({k: 'forma', l: 'Forma', t: 'select', o: img ? [['rect', '▭ Rectángulo'], ['elipse', '⬭ Círculo / elipse']]
-      : [['rect', '▭ Rectángulo'], ['elipse', '⬭ Círculo / elipse'], ['linea', '─ Línea'], ['triangulo', '△ Triángulo'],
-         ['estrella', '☆ Estrella'], ['flecha', '➜ Flecha'], ['bocadillo', '💬 Bocadillo']]});
-    if(!img && c.forma && c.forma !== 'rect' && c.forma !== 'linea' && !(c.relleno_op > 0 || c.marco > 0))
-      h += `<p class="nota">La forma se ve cuando le das <b>color de fondo</b> o <b>marco</b> (más abajo).</p>`;
-    if(!img){
-      h += `<div class="bloque" style="border:0;margin:0"><b>Espaciado</b>` +
-        campoHTML({k: 'interlineado', l: 'Interlineado', t: 'range', min: 0.6, max: 2.5, step: 0.05}) +
-        campoHTML({k: 'espaciado', l: 'Espacio entre letras', t: 'range', min: -0.1, max: 0.6, step: 0.01, u: ' em'}) +
-        campoHTML({k: 'palabras', l: 'Espacio entre palabras', t: 'range', min: -0.4, max: 1.5, step: 0.02, u: ' em'}) + `</div>`;
-      h += `<div class="bloque"><b>Borde del texto</b>` + fila(campoHTML({k: 'borde', l: 'Grosor', t: 'range', min: 0, max: 25, step: 0.5}), campoHTML({k: 'borde_color', l: 'Color', t: 'color'})) + `</div>`;
-    }
-    h += `<div class="bloque"><b>Sombra</b>` + campoHTML({k: 'sombra', t: 'check', l2: 'Con sombra'});
+    pn.innerHTML = h; enlazar(pn, c, ['campo']);
+  },
+  fuente(pn, c){
+    pn.innerHTML = `<div class="estilos" style="margin-top:4px"><button type="button" data-tg="negrita" style="font-weight:800">B</button><button type="button" data-tg="cursiva" style="font-style:italic;font-family:serif">I</button><button type="button" data-tg="mayus">AA</button></div>
+      <div class="fuentes">` + FUENTES.map(f => `<button type="button" data-fu="${f.id}" class="${c.fuente === f.id ? 'on' : ''}" style="font-family:'FX_${f.id}',Arial">${f.nombre}</button>`).join('') + `</div>
+      <p class="nota">Puedes subir más fuentes en el menú <b>Fuentes</b>.</p>`;
+    pn.querySelectorAll('[data-fu]').forEach(b => b.onclick = () => { antes(); c.fuente = b.dataset.fu; despues(); pintarHoja(); dibujar(); });
+  },
+  tam(pn, c){
+    pn.innerHTML = campoHTML({k: 'tam', l: c.auto ? 'Tamaño máximo' : 'Tamaño', t: 'range', min: 0.5, max: 40, step: 0.25}) +
+      campoHTML({k: 'auto', t: 'check', l2: 'Ajustar el texto a la caja (crece o encoge según lo largo que sea)'});
+    enlazar(pn, c, ['auto']);
+  },
+  color(pn, c){
+    pn.innerHTML = fila(campoHTML({k: 'color', l: 'Color del texto', t: 'color'}), campoHTML({k: 'opacidad', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'}));
+    enlazar(pn, c);
+  },
+  formato(pn, c){
+    pn.innerHTML = `<label>Alineación</label>` + segHTML('alin_h', [['izquierda', '⬅ Izq.'], ['centro', '↔ Centro'], ['derecha', '➡ Der.']]) +
+      `<div style="height:6px"></div>` + segHTML('alin_v', [['arriba', '⬆ Arriba'], ['medio', '↕ Medio'], ['abajo', '⬇ Abajo']]) +
+      campoHTML({k: 'interlineado', l: 'Interlineado', t: 'range', min: 0.6, max: 2.5, step: 0.05}) +
+      campoHTML({k: 'espaciado', l: 'Espacio entre letras', t: 'range', min: -0.1, max: 0.6, step: 0.01, u: ' em'}) +
+      campoHTML({k: 'palabras', l: 'Espacio entre palabras', t: 'range', min: -0.4, max: 1.5, step: 0.02, u: ' em'});
+    enlazar(pn, c);
+  },
+  borde(pn, c){
+    pn.innerHTML = fila(campoHTML({k: 'borde', l: 'Grosor del contorno', t: 'range', min: 0, max: 25, step: 0.5}), campoHTML({k: 'borde_color', l: 'Color', t: 'color'}));
+    enlazar(pn, c);
+  },
+  sombra(pn, c){
+    let h = campoHTML({k: 'sombra', t: 'check', l2: 'Con sombra'});
     if(c.sombra) h += fila(campoHTML({k: 'sombra_color', l: 'Color', t: 'color'}), campoHTML({k: 'sombra_op', l: 'Intensidad', t: 'range', min: 0, max: 100, u: '%'})) +
       fila(campoHTML({k: 'sombra_x', l: 'Desplaz. X', t: 'range', min: -3, max: 3, step: 0.1}), campoHTML({k: 'sombra_y', l: 'Desplaz. Y', t: 'range', min: -3, max: 3, step: 0.1})) +
       campoHTML({k: 'sombra_blur', l: 'Difuminado', t: 'range', min: 0, max: 5, step: 0.1});
-    h += `</div><div class="bloque"><b>Marco de la caja</b>` +
-      fila(campoHTML({k: 'marco', l: 'Grosor', t: 'range', min: 0, max: 5, step: 0.1}), campoHTML({k: 'marco_color', l: 'Color', t: 'color'}));
-    h += `</div><div class="bloque"><b>Fondo de la caja</b>` +
+    pn.innerHTML = h; enlazar(pn, c, ['sombra']);
+  },
+  caja(pn, c){
+    pn.innerHTML = `<label>Forma de la caja</label>` + rejillaFormas(OPS_FORMA_TXT, c.forma || 'rect') +
+      `<div class="bloque"><b>Fondo de la caja</b>` + fila(campoHTML({k: 'relleno_color', l: 'Color', t: 'color'}), campoHTML({k: 'relleno_op', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'})) + `</div>` +
+      `<div class="bloque"><b>Marco de la caja</b>` + fila(campoHTML({k: 'marco', l: 'Grosor', t: 'range', min: 0, max: 5, step: 0.1}), campoHTML({k: 'marco_color', l: 'Color', t: 'color'})) + `</div>` +
+      fila(campoHTML({k: 'radio', l: 'Esquinas redondas', t: 'range', min: 0, max: 15, step: 0.25}), campoHTML({k: 'margen', l: 'Margen interior', t: 'range', min: 0, max: 10, step: 0.25}));
+    enlazar(pn, c); enlazarFormas(pn, c);
+  },
+  /* ---------- forma ---------- */
+  forma(pn, c){
+    pn.innerHTML = rejillaFormas(OPS_FORMA_TXT, c.forma || 'rect') +
+      `<p class="nota">Tócala en el lienzo para moverla; con el tirador ⟳ la giras y con el punto azul cambias su tamaño.</p>`;
+    enlazarFormas(pn, c);
+  },
+  relleno(pn, c){
+    pn.innerHTML = fila(campoHTML({k: 'relleno_color', l: 'Color de relleno', t: 'color'}), campoHTML({k: 'relleno_op', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'})) +
+      ((c.forma || 'rect') === 'rect' ? campoHTML({k: 'radio', l: 'Esquinas redondas', t: 'range', min: 0, max: 15, step: 0.25}) : '');
+    enlazar(pn, c);
+  },
+  marco(pn, c){
+    let h = fila(campoHTML({k: 'marco', l: 'Grosor', t: 'range', min: 0, max: 5, step: 0.1}), campoHTML({k: 'marco_color', l: 'Color', t: 'color'}));
+    if((c.forma || 'rect') === 'rect') h += campoHTML({k: 'radio', l: 'Esquinas redondas', t: 'range', min: 0, max: 15, step: 0.25});
+    if(c.tipo === 'imagen') h += `<div class="bloque"><b>Fondo detrás de la imagen</b>` +
       fila(campoHTML({k: 'relleno_color', l: 'Color', t: 'color'}), campoHTML({k: 'relleno_op', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'})) +
-      fila(campoHTML({k: 'radio', l: 'Esquinas redondas', t: 'range', min: 0, max: 15, step: 0.25}), campoHTML({k: 'margen', l: 'Margen interior', t: 'range', min: 0, max: 10, step: 0.25})) + `</div>`;
-  }
-  if(pestana === 'anim'){
-    const a = c.anim, dur = +T.duracion;
+      campoHTML({k: 'margen', l: 'Margen interior', t: 'range', min: 0, max: 10, step: 0.25}) + `</div>`;
+    pn.innerHTML = h; enlazar(pn, c);
+  },
+  /* ---------- imagen ---------- */
+  imagen(pn, c){
+    pn.innerHTML = (c.imagen ? `<div class="miniImg"><img src="${urlFoto(c.imagen, c.efectos)}" alt=""></div>` : '') +
+      `<label>${c.imagen ? 'Cambiar la imagen' : 'Elegir imagen'} (PNG transparente es lo ideal para logos)</label><input type="file" accept="image/*" id="subirImg">` +
+      campoHTML({k: 'nombre', l: 'Nombre', t: 'text'});
+    enlazar(pn, c);
+    $('subirImg').onchange = async e => { const r = await subir(e.target.files[0]); if(r){ antes(); c.imagen = r; despues(); dibujar(); pintarHoja(); } };
+  },
+  ajuste(pn, c){
+    pn.innerHTML = `<label>Cómo encaja</label>` + segHTML('ajuste', [['contener', 'Entera'], ['cubrir', 'Rellenar caja']]) +
+      `<label>Recorte</label>` + segHTML('forma', [['rect', '▭ Rectángulo'], ['elipse', '⬭ Círculo']]) +
+      `<label>Colocación dentro de la caja</label>` + segHTML('alin_h', [['izquierda', '⬅'], ['centro', '↔'], ['derecha', '➡']]) +
+      `<div style="height:6px"></div>` + segHTML('alin_v', [['arriba', '⬆'], ['medio', '↕'], ['abajo', '⬇']]);
+    enlazar(pn, c);
+  },
+  efectos(pn, c){
+    if(!c.imagen){ pn.innerHTML = `<p class="nota">Primero elige una imagen (botón 🖼️ Imagen).</p>`; return; }
+    pn.innerHTML = efectosHTML(c).replace('<div class="bloque">', '<div>'); enlazarEfectos(pn, c);
+  },
+  opac(pn, c){ pn.innerHTML = campoHTML({k: 'opacidad', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'}); enlazar(pn, c); },
+  /* ---------- común a las cajas ---------- */
+  pos(pn, c){
+    pn.innerHTML = `<label>Colocar en el lienzo</label><div class="pos9">${[0,1,2].map(r => [0,1,2].map(col => `<button type="button" data-p="${col},${r}">${['↖','↑','↗','←','•','→','↙','↓','↘'][r*3+col]}</button>`).join('')).join('')}</div>` +
+      `<p class="nota">Deja un margen del 5% con el borde.</p>` +
+      fila(campoHTML({k: 'x', l: 'X (%)', t: 'num'}), campoHTML({k: 'y', l: 'Y (%)', t: 'num'})) +
+      fila(campoHTML({k: 'w', l: 'Ancho (%)', t: 'num'}), campoHTML({k: 'h', l: 'Alto (%)', t: 'num'})) +
+      campoHTML({k: 'giro', l: 'Giro', t: 'range', min: -180, max: 180, step: 1, u: '°'}) +
+      `<div class="acciones" style="margin-top:6px"><button class="btn mini borde" type="button" data-g="-15">↺ −15°</button>
+       <button class="btn mini borde" type="button" data-g="0">Recto</button><button class="btn mini borde" type="button" data-g="15">↻ +15°</button></div>` + capasHTML();
+    enlazar(pn, c); enlazarCapas(pn);
+    pn.querySelectorAll('[data-g]').forEach(b => b.onclick = () => { antes(); const g = +b.dataset.g;
+      c.giro = g === 0 ? 0 : ((Math.round((c.giro || 0) + g) + 180) % 360 + 360) % 360 - 180; despues(); pintarHoja(); dibujar(); });
+    pn.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { antes(); const [i, j] = b.dataset.p.split(',').map(Number);
+      c.x = r1([5, 50 - c.w/2, 95 - c.w][i]); c.y = r1([5, 50 - c.h/2, 95 - c.h][j]); despues(); dibujar(); pintarHoja(); });
+  },
+  anim(pn, c){
+    const a = c.anim, dur = +T.duracion, img = c.tipo === 'imagen';
     const ops = [['ninguna', 'Ninguno'], ['fundido', 'Fundido'], ['deslizar_izq', '⬅ Deslizar (izquierda)'], ['deslizar_der', '➡ Deslizar (derecha)'],
                  ['deslizar_arriba', '⬆ Deslizar (arriba)'], ['deslizar_abajo', '⬇ Deslizar (abajo)'], ['zoom', '🔍 Zoom'], ['pop', '💥 Pop con rebote'], ['barrido', '▶ Barrido']];
-    h += `<b style="font-size:15px">Cuándo aparece</b>`;
-    h += fila(campoHTML({k: 'entra', l: 'Entra en el segundo', t: 'num', step: 0.1}), `<label>Sale en el segundo</label>
+    let h = fila(campoHTML({k: 'entra', l: 'Entra en el segundo', t: 'num', step: 0.1}), `<label>Sale en el segundo</label>
       <div style="display:flex;gap:6px;align-items:center"><input type="number" data-k="sale" step="0.1" ${a.sale >= dur ? 'disabled placeholder="al final"' : ''}></div>`);
     h += `<label class="check"><input type="checkbox" id="hastaFinal" ${a.sale >= dur ? 'checked' : ''}> Se queda hasta el final</label>`;
-    h += `<div class="acciones"><button class="btn mini borde" type="button" id="entraAqui">⏱ Que entre en ${tiempo.toFixed(1).replace('.', ',')} s</button></div>`;
+    h += `<div class="acciones"><button class="btn mini borde" type="button" id="entraAqui">⏱ Que entre en ${tiempo.toFixed(1).replace('.', ',')} s</button>
+      <button class="btn mini claro" type="button" id="verCaja">▶ Ver su entrada</button></div>`;
     h += `<div class="bloque"><b>Entrada</b>` + fila(campoHTML({k: 'ent', l: 'Efecto', t: 'select', o: ops}), campoHTML({k: 'ent_dur', l: 'Duración (s)', t: 'num', step: 0.1})) + `</div>`;
     if(a.sale < dur) h += `<div class="bloque"><b>Salida</b>` + fila(campoHTML({k: 'sal', l: 'Efecto', t: 'select', o: ops}), campoHTML({k: 'sal_dur', l: 'Duración (s)', t: 'num', step: 0.1})) + `</div>`;
     h += `<div class="bloque"><b>Mientras está</b>` + campoHTML({k: 'durante', l: '', t: 'select', o: [['nada', 'Quieta'], ['latido', '💓 Latido suave'], ['flotar', '🎈 Flotar'], ['zoom_lento', '🔎 Zoom lento']]}) + `</div>`;
     if(!img) h += `<div class="bloque"><b>Texto animado</b>` + fila(campoHTML({k: 'texto', l: '', t: 'select',
         o: [['no', 'Aparece entero'], ['maquina', '⌨️ Máquina de escribir'], ['palabras', '💬 Palabra a palabra']]}),
-        c.anim.texto && c.anim.texto !== 'no' ? campoHTML({k: 'texto_dur', l: 'Tarda (s)', t: 'num', step: 0.1}) : '<div></div>') + `</div>`;
-    h += `<div class="acciones"><button class="btn mini claro" type="button" id="verCaja">▶ Ver su entrada</button></div>`;
-  }
-  if(pestana === 'posicion'){
-    h += `<label>Colocar la caja en el lienzo</label><div class="pos9">${[0,1,2].map(r => [0,1,2].map(col => `<button type="button" data-p="${col},${r}">${['↖','↑','↗','←','•','→','↙','↓','↘'][r*3+col]}</button>`).join('')).join('')}</div>`;
-    h += `<p class="nota">Deja un margen del 5% con el borde.</p>`;
-    h += fila(campoHTML({k: 'x', l: 'X (%)', t: 'num'}), campoHTML({k: 'y', l: 'Y (%)', t: 'num'}));
-    h += fila(campoHTML({k: 'w', l: 'Ancho (%)', t: 'num'}), campoHTML({k: 'h', l: 'Alto (%)', t: 'num'}));
-    h += campoHTML({k: 'giro', l: 'Giro', t: 'range', min: -180, max: 180, step: 1, u: '°'}) +
-      `<div class="acciones" style="margin-top:6px"><button class="btn mini borde" type="button" data-g="-15">↺ −15°</button>
-       <button class="btn mini borde" type="button" data-g="0">Recto (0°)</button><button class="btn mini borde" type="button" data-g="15">↻ +15°</button></div>
-       <p class="nota">También puedes girarla con el tirador ⟳ que aparece encima de la caja seleccionada.</p>`;
-    h += `<label>Capas</label><div class="acciones" style="margin-top:0">
-      <button class="btn mini borde" type="button" data-capa="frente">⤒ Al frente</button><button class="btn mini borde" type="button" data-capa="subir">↑ Subir</button>
-      <button class="btn mini borde" type="button" data-capa="bajar">↓ Bajar</button><button class="btn mini borde" type="button" data-capa="fondo">⤓ Al fondo</button></div>`;
-  }
-  h += `<div class="acciones" style="border-top:1px solid var(--linea);padding-top:10px;margin-top:14px">
-    <button class="btn mini borde" type="button" id="bDup">⧉ Duplicar</button>
-    <button class="btn mini borde" type="button" id="bBorrar" style="color:var(--mal)">🗑 Borrar caja</button></div>`;
-  pn.innerHTML = h;
-
-  if(pestana === 'anim'){
-    enlazar(pn, c.anim, ['texto']);
-    if(c.anim.sale >= +T.duracion) pn.querySelector('[data-k="sale"]').value = '';
+        a.texto && a.texto !== 'no' ? campoHTML({k: 'texto_dur', l: 'Tarda (s)', t: 'num', step: 0.1}) : '<div></div>') + `</div>`;
+    pn.innerHTML = h;
+    enlazar(pn, a, ['texto']);
+    if(a.sale >= dur) pn.querySelector('[data-k="sale"]').value = '';
     const hf = $('hastaFinal');
-    hf.onchange = () => { antes(); c.anim.sale = hf.checked ? 999 : Math.max(c.anim.entra + 1, Math.min(+T.duracion - 0.5, c.anim.entra + 3));
-      if(!hf.checked && c.anim.sal === 'ninguna') c.anim.sal = 'fundido'; despues(); pintarPanel(); dibujar(); };
-    $('entraAqui').onclick = () => { antes(); c.anim.entra = Math.round(tiempo * 10) / 10; despues(); pintarPanel(); dibujar(); };
-    $('verCaja').onclick = () => { parar(); tiempo = Math.max(0, c.anim.entra - 0.3); reproducir(); };
-  } else enlazar(pn, c, ['campo', 'auto', 'sombra', 'forma']);
-  pn.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { pestana = b.dataset.tab; pintarPanel(); });
-  pn.querySelectorAll('[data-g]').forEach(b => b.onclick = () => { antes(); const g = +b.dataset.g;
-    c.giro = g === 0 ? 0 : ((Math.round((c.giro || 0) + g) + 180) % 360 + 360) % 360 - 180; despues(); pintarPanel(); dibujar(); });
-  pn.querySelectorAll('[data-tg]').forEach(b => { const k = b.dataset.tg; b.classList.toggle('on', !!c[k]);
-    b.onclick = () => { antes(); c[k] = !c[k]; despues(); pintarPanel(); dibujar(); }; });
-  pn.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { antes(); const [i, j] = b.dataset.p.split(',').map(Number);
-    c.x = r1([5, 50 - c.w/2, 95 - c.w][i]); c.y = r1([5, 50 - c.h/2, 95 - c.h][j]); despues(); dibujar(); pintarPanel(); });
-  pn.querySelectorAll('[data-capa]').forEach(b => b.onclick = () => { antes(); const i = T.cajas.indexOf(c); T.cajas.splice(i, 1);
-    const n = {frente: T.cajas.length, fondo: 0, subir: Math.min(T.cajas.length, i + 1), bajar: Math.max(0, i - 1)}[b.dataset.capa];
-    T.cajas.splice(n, 0, c); despues(); dibujar(); });
-  const si = $('subirImg'); if(si) si.onchange = async () => { const r = await subir(si.files[0]); if(r){ antes(); c.imagen = r; despues(); dibujar(); pintarPanel(); } };
-  if(c.tipo === 'imagen') enlazarEfectos(pn, c);
-  $('bDup').onclick = () => { antes(); const n = JSON.parse(JSON.stringify(c)); n.id = nid(); n.y = r1(n.y + 3); n.x = r1(n.x + 3);
-    T.cajas.push(n); despues(); elegir(n.id); };
-  $('bBorrar').onclick = () => { if(!confirm('¿Borrar esta caja?')) return; antes(); T.cajas = T.cajas.filter(x => x.id !== c.id); despues(); elegir(null); };
+    hf.onchange = () => { antes(); a.sale = hf.checked ? 999 : Math.max(a.entra + 1, Math.min(dur - 0.5, a.entra + 3));
+      if(!hf.checked && a.sal === 'ninguna') a.sal = 'fundido'; despues(); pintarHoja(); dibujar(); };
+    $('entraAqui').onclick = () => { antes(); a.entra = Math.round(tiempo * 10) / 10; despues(); pintarHoja(); dibujar(); };
+    $('verCaja').onclick = () => { parar(); tiempo = Math.max(0, a.entra - 0.3); reproducir(); };
+  },
+  /* ---------- sin nada elegido ---------- */
+  formas(pn){
+    pn.innerHTML = rejillaFormas(OPS_FORMA_TXT, '') + `<p class="nota">Después puedes cambiarle el color, el contorno, el giro y escribir texto dentro.</p>`;
+    pn.querySelectorAll('[data-f]').forEach(b => b.onclick = () => anadir('forma', b.dataset.f));
+  },
+  fondo(pn){ panelFondo(pn); },
+  fxfondo(pn){
+    pn.innerHTML = efectosHTML(T.fondo).replace('<div class="bloque">', '<div>') + (ES_ANIM && (T.fondo.fotos || []).length > 1 ? '<p class="nota">Se aplican a todas las fotos del fondo.</p>' : '');
+    enlazarEfectos(pn, T.fondo);
+  },
+  cierre(pn){ panelCierre(pn); },
+  prueba(pn){
+    pn.innerHTML = `<p class="nota" style="margin-top:0"><b>En una portada el fondo es el vídeo.</b> Este fondo va <b>encima</b> del vídeo: déjalo en 0% de opacidad para verlo limpio, o súbelo un poco para oscurecerlo o teñirlo.</p>
+      <label>Vídeo o foto de prueba (solo para ver cómo queda; no se guarda)</label><input type="file" accept="video/*,image/*" id="prueba">`;
+    $('prueba').onchange = e => ponerPrueba(e.target.files[0]);
+  },
+  estilos(pn){
+    pn.innerHTML = `<p class="nota" style="margin-top:0">Animan todas las cajas de golpe, de arriba abajo. Luego puedes retocar cada una en 🎬 Animación. Si no te gusta, ↶ deshacer.</p>` +
+      Object.entries(ESTILOS).map(([k, e]) => `<button type="button" class="btn borde" data-estilo="${k}" style="width:100%;justify-content:flex-start;text-align:left;margin-top:8px;flex-direction:column;align-items:flex-start;gap:2px">
+        <span>${e.n}</span><span class="nota" style="margin:0;font-weight:400">${e.d}</span></button>`).join('');
+    pn.querySelectorAll('[data-estilo]').forEach(b => b.onclick = () => aplicarEstilo(b.dataset.estilo));
+  },
+  musica(pn){ panelMusica(pn); },
+  tiempo(pn){
+    pn.innerHTML = `<div class="fila"><div><label>Duración total (segundos, máx. 60)</label><input type="number" id="durT" min="1" max="60" step="0.5"></div></div>
+      <label>Cuándo sale cada caja</label><p class="nota" style="margin-top:0">Toca el nombre para elegir la caja; toca o arrastra en una pista para ir a ese momento.</p>
+      <div class="linea" id="linea"></div>`;
+    const dT = $('durT'); dT.value = T.duracion;
+    dT.onchange = () => { antes(); T.duracion = Math.min(60, Math.max(1, parseFloat(dT.value) || 8));
+      $('barraT').max = T.duracion; tiempo = Math.min(tiempo, T.duracion); despues(); dibujar(); };
+    pintarLinea();
+  },
+  capas(pn){
+    pn.innerHTML = `<p class="nota" style="margin-top:0">La de arriba de la lista es la que queda delante. Toca una para elegirla.</p><div id="capas" class="listaCapas"></div>`;
+    pintarCapas();
+  },
+};
+function enlazarFormas(pn, c){
+  pn.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { antes(); c.forma = b.dataset.f;
+    if(c.forma !== 'rect' && c.forma !== 'linea' && !(c.relleno_op > 0 || c.marco > 0)){ c.relleno_op = 100; }
+    despues(); dibujar(); pintarPanel(); });
+}
+function pintarCapas(){
+  const l = $('capas'); if(!l) return;
+  const lista = [...T.cajas].reverse();
+  l.innerHTML = lista.map((c, i) => `<div class="capa ${c.id === sel ? 'on' : ''}" data-id="${c.id}">
+    <span class="nm">${c.tipo === 'imagen' ? '🖼️' : esFormaCaja(c) ? '⬛' : (c.campo === 'fijo' ? '🔤' : '✏️')} ${(c.nombre || 'Caja').replace(/</g, '&lt;')}</span>
+    <button type="button" data-cu="${c.id}" ${i === 0 ? 'disabled' : ''}>↑</button><button type="button" data-cd="${c.id}" ${i === lista.length - 1 ? 'disabled' : ''}>↓</button></div>`).join('')
+    || '<p class="nota">Todavía no hay cajas.</p>';
+  l.querySelectorAll('.capa .nm').forEach(n => n.onclick = () => elegir(n.parentElement.dataset.id));
+  const mover = (id, d) => { const i = T.cajas.findIndex(x => x.id === id), j = i + d; if(j < 0 || j >= T.cajas.length) return;
+    antes(); [T.cajas[i], T.cajas[j]] = [T.cajas[j], T.cajas[i]]; despues(); dibujar(); pintarCapas(); };
+  l.querySelectorAll('[data-cu]').forEach(b => b.onclick = () => mover(b.dataset.cu, 1));
+  l.querySelectorAll('[data-cd]').forEach(b => b.onclick = () => mover(b.dataset.cd, -1));
 }
 
 function panelFondo(pn){
   const fo = T.fondo;
-  let h = `<b style="font-size:16px">🎨 Fondo</b><p class="nota">Toca una caja para editarla, o usa ＋ Texto / ＋ Imagen / ＋ Forma.</p>`;
-  if(ES_CIERRE) h += `<div class="carta" style="background:var(--acento2);border:0;margin:8px 0"><b>🔚 Cómo va este cierre en tu vídeo</b>
-    <div class="seg" id="segCierre"><button type="button" data-cm="encima">Encima del final</button><button type="button" data-cm="final">Añadido al final</button></div>
-    <p class="nota" style="margin-top:6px">${T.cierre_modo === 'final'
-      ? (T.cierre_video ? 'Se añade después de tu vídeo, sobre el <b>vídeo de cierre</b> de abajo.' : 'Se añade después de tu vídeo, sobre su último fotograma congelado. Con el fondo semitransparente se verá ese fotograma detrás.') +
-        ' Si le pones 🎵 Música, sonará durante el cierre. Al usarlo eliges la transición (corte, fundido o a negro).'
-      : 'Aparece encima de los últimos segundos del vídeo. Con el fondo semitransparente se ve el vídeo debajo. El audio de tu vídeo se respeta.'}
-      Dura lo que pongas en <b>Duración</b> (abajo).</p>
-    ${T.cierre_modo === 'final' ? `<div class="bloque"><b>🎞 Vídeo de cierre (opcional)</b>
-      <p class="nota">En vez del último fotograma congelado, detrás de tu vídeo se pega este vídeo ya hecho. Al usarlo eliges si lleva tus textos encima o va tal cual.</p>
-      <input type="file" accept="video/*" id="subirCV">
-      ${T.cierre_video ? `<div class="acciones"><span class="chip">🎞 Vídeo puesto · ${(+T.cierre_video_dur).toFixed(1).replace('.', ',')} s</span>
-        <button class="btn mini borde" type="button" id="quitarCV">Quitar vídeo</button></div>
-        <label class="check"><input type="checkbox" id="cvTextos"> Poner mis textos encima (se puede cambiar al usarlo)</label>
-        <p class="nota">El cierre dura lo que el vídeo. Si bajas la <b>Duración</b>, el vídeo se corta ahí. Si tiene sonido, se oye (salvo que le pongas música).</p>` : ''}</div>` : ''}
-    <label>Vídeo o foto de prueba (solo para ver cómo queda; no se guarda)</label><input type="file" accept="video/*,image/*" id="prueba"></div>`;
-  if(ES_PORTADA) h += `<div class="carta" style="background:var(--acento2);border:0;margin:8px 0"><b>📸 En una portada el fondo es el vídeo.</b>
-    <p class="nota" style="margin-top:4px">Este fondo va <b>encima</b> del vídeo: déjalo en 0% para verlo limpio, o súbelo un poco para oscurecerlo o teñirlo.</p>
-    <label>Vídeo o foto de prueba (solo para ver cómo queda; no se guarda)</label><input type="file" accept="video/*,image/*" id="prueba"></div>`;
+  let h = `<p class="nota" style="margin-top:0">Tamaño de la pieza: <b>${T.ancho}×${T.alto}</b>. Toca una caja del lienzo para editarla.</p>`;
   h += `<label>Tipo de fondo</label>` + segHTML('tipo', [['color', 'Color'], ['degradado', 'Degradado'], ['imagen', 'Imagen']]);
   if(fo.tipo === 'degradado'){
     h += `<div class="fila3">${campoHTML({k: 'color', l: 'Color 1', t: 'color'})}${campoHTML({k: 'color2', l: 'Color 2', t: 'color'})}
@@ -4427,37 +4612,18 @@ function panelFondo(pn){
       ${fo.fotos.length < 8 ? `<label>＋ Añadir fotos</label><input type="file" accept="image/*" multiple id="subirFotos">` : ''}
       ${fo.fotos.length > 1 ? `<button class="btn mini borde" type="button" id="todasAuto">🔀 Todas en automático variado</button>` : ''}</div>`;
     if(fo.fotos.length) h += campoHTML({k: 'intensidad', l: 'Fuerza del movimiento', t: 'select', o: [['suave', 'Suave'], ['medio', 'Media'], ['marcado', 'Marcada']]}) +
-      campoHTML({k: 'oscurecer', l: 'Oscurecer', t: 'range', min: 0, max: 95, u: '%'}) + campoHTML({k: 'desenfoque', l: 'Desenfocar', t: 'range', min: 0, max: 20, step: 0.5}) +
-      efectosHTML(fo);
+      campoHTML({k: 'oscurecer', l: 'Oscurecer', t: 'range', min: 0, max: 95, u: '%'}) + campoHTML({k: 'desenfoque', l: 'Desenfocar', t: 'range', min: 0, max: 20, step: 0.5});
   } else if(fo.tipo === 'imagen'){
     h += `<label>Imagen de fondo</label><input type="file" accept="image/*" id="subirFondo">`;
     if(fo.imagen) h += `<div class="acciones"><span class="chip">Imagen puesta</span><button class="btn mini borde" type="button" id="quitarFondo">Quitar imagen</button></div>` +
-      campoHTML({k: 'oscurecer', l: 'Oscurecer', t: 'range', min: 0, max: 95, u: '%'}) + campoHTML({k: 'desenfoque', l: 'Desenfocar', t: 'range', min: 0, max: 20, step: 0.5}) +
-      efectosHTML(fo);
+      campoHTML({k: 'oscurecer', l: 'Oscurecer', t: 'range', min: 0, max: 95, u: '%'}) + campoHTML({k: 'desenfoque', l: 'Desenfocar', t: 'range', min: 0, max: 20, step: 0.5});
   }
-  if(ES_ANIM) h += `<div class="bloque"><b>⏱ Duración de la animación</b><div class="fila"><div><input type="number" id="durT" min="1" max="60" step="0.5"></div><div class="nota" style="align-self:center">segundos (máx. 60)</div></div></div>`;
+  if(fo.tipo === 'imagen') h += `<p class="nota">Los efectos de la foto (cómic, película…) están en el botón ✨ Efectos de abajo.</p>`;
   pn.innerHTML = h;
-  if(ES_CIERRE) pn.querySelectorAll('[data-cm]').forEach(b => { b.classList.toggle('on', T.cierre_modo === b.dataset.cm);
-    b.onclick = () => { antes(); T.cierre_modo = b.dataset.cm; despues(); videoCierre(); pintarPanel(); }; });
-  const dT = $('durT'); if(dT){ dT.value = T.duracion; dT.onchange = () => { antes(); T.duracion = Math.min(60, Math.max(1, parseFloat(dT.value) || 8));
-    $('barraT').max = T.duracion; tiempo = Math.min(tiempo, T.duracion); despues(); dibujar(); }; }
   enlazar(pn, fo);
-  if(fo.tipo === 'imagen') enlazarEfectos(pn, fo);
   pn.querySelectorAll('[data-a]').forEach(b => b.onclick = () => { antes(); fo.angulo = +b.dataset.a; despues(); pintarPanel(); dibujar(); });
   const c3 = $('c3'); if(c3) c3.onclick = () => { antes(); fo.color3 = '#FFD400'; despues(); pintarPanel(); dibujar(); };
   const q3 = $('q3'); if(q3) q3.onclick = () => { antes(); fo.color3 = ''; despues(); pintarPanel(); dibujar(); };
-  const pr = $('prueba'); if(pr) pr.onchange = e => ponerPrueba(e.target.files[0]);
-  const scv = $('subirCV'); if(scv) scv.onchange = async e => {
-    const f = e.target.files[0]; if(!f) return; avisar('Subiendo vídeo de cierre…');
-    const fd = new FormData(); fd.append('archivo', f);
-    const r = await fetch('/api/subir_video', {method: 'POST', body: fd}); const j = await r.json().catch(() => ({}));
-    if(!r.ok){ alert(j.error || 'No se pudo subir'); return; }
-    antes(); T.cierre_video = j.archivo; T.cierre_video_dur = j.duracion; T.duracion = Math.min(60, Math.max(1, r1(j.duracion)));
-    $('barraT').max = T.duracion; tiempo = Math.min(tiempo, T.duracion); despues();
-    avisar('✅ Vídeo de cierre puesto'); videoCierre(); pintarPanel(); dibujar(); };
-  const qcv = $('quitarCV'); if(qcv) qcv.onclick = () => { antes(); T.cierre_video = ''; T.cierre_video_dur = 0; despues(); videoCierre(); pintarPanel(); dibujar(); };
-  const cvt = $('cvTextos'); if(cvt){ cvt.checked = T.cierre_video_textos !== false;
-    cvt.onchange = () => { antes(); T.cierre_video_textos = cvt.checked; despues(); }; }
   const sincF = () => { fo.imagen = fo.fotos.length ? fo.fotos[0].imagen : ''; fo.kenburns = fo.fotos.length ? fo.fotos[0].kb : 'no'; };
   const sfs = $('subirFotos'); if(sfs) sfs.onchange = async e => {
     const lista = [...e.target.files].slice(0, 8 - fo.fotos.length), nuevas = [];
@@ -4471,6 +4637,44 @@ function panelFondo(pn){
   const ta = $('todasAuto'); if(ta) ta.onclick = () => { antes(); fo.fotos.forEach(f => f.kb = 'auto'); sincF(); despues(); dibujar(); pintarPanel(); };
   const sf = $('subirFondo'); if(sf) sf.onchange = async e => { const r = await subir(e.target.files[0]); if(r){ antes(); fo.imagen = r; despues(); dibujar(); pintarPanel(); } };
   const q = $('quitarFondo'); if(q) q.onclick = () => { antes(); fo.imagen = ''; despues(); dibujar(); pintarPanel(); };
+}
+
+
+function panelCierre(pn){
+  let h = '';
+  h += `<b>Cómo va este cierre en tu vídeo</b>
+    <div class="seg" id="segCierre"><button type="button" data-cm="encima">Encima del final</button><button type="button" data-cm="final">Añadido al final</button></div>
+    <p class="nota" style="margin-top:6px">${T.cierre_modo === 'final'
+      ? (T.cierre_video ? 'Se añade después de tu vídeo, sobre el <b>vídeo de cierre</b> de abajo.' : 'Se añade después de tu vídeo, sobre su último fotograma congelado. Con el fondo semitransparente se verá ese fotograma detrás.') +
+        ' Si le pones 🎵 Música, sonará durante el cierre. Al usarlo eliges la transición (corte, fundido o a negro).'
+      : 'Aparece encima de los últimos segundos del vídeo. Con el fondo semitransparente se ve el vídeo debajo. El audio de tu vídeo se respeta.'}
+      Dura lo que pongas en <b>⏱️ Tiempo</b>.</p>
+    ${T.cierre_modo === 'final' ? `<div class="bloque"><b>🎞 Vídeo de cierre (opcional)</b>
+      <p class="nota">En vez del último fotograma congelado, detrás de tu vídeo se pega este vídeo ya hecho. Al usarlo eliges si lleva tus textos encima o va tal cual.</p>
+      <input type="file" accept="video/*" id="subirCV">
+      ${T.cierre_video ? `<div class="acciones"><span class="chip">🎞 Vídeo puesto · ${(+T.cierre_video_dur).toFixed(1).replace('.', ',')} s</span>
+        <button class="btn mini borde" type="button" id="quitarCV">Quitar vídeo</button></div>
+        <label class="check"><input type="checkbox" id="cvTextos"> Poner mis textos encima (se puede cambiar al usarlo)</label>
+        <p class="nota">El cierre dura lo que el vídeo. Si bajas la duración (⏱️ Tiempo), el vídeo se corta ahí. Si tiene sonido, se oye (salvo que le pongas música).</p>` : ''}</div>` : ''}
+    <label>Vídeo o foto de prueba (solo para ver cómo queda; no se guarda)</label><input type="file" accept="video/*,image/*" id="prueba"></div>`;
+  if(ES_PORTADA) h += `<div class="carta" style="background:var(--acento2);border:0;margin:8px 0"><b>📸 En una portada el fondo es el vídeo.</b>
+    <p class="nota" style="margin-top:4px">Este fondo va <b>encima</b> del vídeo: déjalo en 0% para verlo limpio, o súbelo un poco para oscurecerlo o teñirlo.</p>
+    <label>Vídeo o foto de prueba (solo para ver cómo queda; no se guarda)</label><input type="file" accept="video/*,image/*" id="prueba">`;
+  pn.innerHTML = h;
+  if(ES_CIERRE) pn.querySelectorAll('[data-cm]').forEach(b => { b.classList.toggle('on', T.cierre_modo === b.dataset.cm);
+    b.onclick = () => { antes(); T.cierre_modo = b.dataset.cm; despues(); videoCierre(); pintarPanel(); }; });
+  const pr = $('prueba'); if(pr) pr.onchange = e => ponerPrueba(e.target.files[0]);
+  const scv = $('subirCV'); if(scv) scv.onchange = async e => {
+    const f = e.target.files[0]; if(!f) return; avisar('Subiendo vídeo de cierre…');
+    const fd = new FormData(); fd.append('archivo', f);
+    const r = await fetch('/api/subir_video', {method: 'POST', body: fd}); const j = await r.json().catch(() => ({}));
+    if(!r.ok){ alert(j.error || 'No se pudo subir'); return; }
+    antes(); T.cierre_video = j.archivo; T.cierre_video_dur = j.duracion; T.duracion = Math.min(60, Math.max(1, r1(j.duracion)));
+    $('barraT').max = T.duracion; tiempo = Math.min(tiempo, T.duracion); despues();
+    avisar('✅ Vídeo de cierre puesto'); videoCierre(); pintarPanel(); dibujar(); };
+  const qcv = $('quitarCV'); if(qcv) qcv.onclick = () => { antes(); T.cierre_video = ''; T.cierre_video_dur = 0; despues(); videoCierre(); pintarPanel(); dibujar(); };
+  const cvt = $('cvTextos'); if(cvt){ cvt.checked = T.cierre_video_textos !== false;
+    cvt.onchange = () => { antes(); T.cierre_video_textos = cvt.checked; despues(); }; }
 }
 
 let hayPrueba = false;
@@ -4505,16 +4709,6 @@ function ponerPrueba(archivo){
 }
 const FORMAS = [['rect', '▭', 'Rectángulo'], ['elipse', '⬭', 'Círculo'], ['linea', '─', 'Línea'], ['triangulo', '△', 'Triángulo'],
                 ['estrella', '☆', 'Estrella'], ['flecha', '➜', 'Flecha'], ['bocadillo', '💬', 'Bocadillo']];
-function panelFormas(){
-  sel = null; pintarCapas(); dibujar();
-  const pn = $('panel');
-  pn.innerHTML = `<b style="font-size:16px">＋ Añadir forma</b><p class="nota">Después puedes cambiarle el color, el marco, el giro y escribir texto dentro.</p>
-    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px">` +
-    FORMAS.map(([k, ic, n]) => `<button type="button" class="btn borde" data-f="${k}" style="flex-direction:column;padding:12px 4px;gap:4px"><span style="font-size:26px">${ic}</span><span style="font-size:12px">${n}</span></button>`).join('') +
-    `</div><div class="acciones" style="margin-top:14px"><button class="btn mini borde" type="button" onclick="elegir(null)">← Volver al fondo</button></div>`;
-  pn.querySelectorAll('[data-f]').forEach(b => b.onclick = () => anadir('forma', b.dataset.f));
-  pn.scrollIntoView({behavior: 'smooth', block: 'start'});
-}
 function anadir(tipo, formaElegida){
   antes();
   const esForma = tipo === 'forma'; if(esForma) tipo = 'texto';
@@ -4535,8 +4729,9 @@ function anadir(tipo, formaElegida){
       c.texto = '¡Texto!'; c.color = '#000000'; c.margen = 4; c.alin_v = 'arriba'; c.nombre = 'Bocadillo'; }
     if(f !== 'rect') c.nombre = c.nombre === 'Forma' ? ({elipse: 'Círculo', linea: 'Línea', triangulo: 'Triángulo', estrella: 'Estrella', flecha: 'Flecha'}[f] || 'Forma') : c.nombre;
   }
-  T.cajas.push(c); despues(); pestana = esForma ? 'estilo' : tipo === 'imagen' ? 'imagen' : 'texto'; elegir(c.id);
-  $('panel').scrollIntoView({behavior: 'smooth', block: 'start'});
+  T.cajas.push(c); despues(); herr = esForma ? null : tipo === 'imagen' ? 'imagen' : 'texto'; elegir(c.id);
+  if(tipo === 'texto' && !esForma){ const ta = $('panel').querySelector('textarea'); if(ta){ ta.focus(); ta.select(); } }
+  if(tipo === 'imagen'){ const si = $('subirImg'); if(si) si.click(); }
 }
 
 async function subir(archivo){
@@ -4568,16 +4763,6 @@ const ESTILOS = {
   quieto: {n: '⏸ Sin animación', d: 'Todo visible desde el principio (útil para empezar de cero).', paso: 0, inicio: 0,
     fx: () => ({ent: 'ninguna', ent_dur: 0, durante: 'nada'})},
 };
-function panelEstilos(){
-  sel = null; pintarCapas(); dibujar();
-  const pn = $('panel');
-  pn.innerHTML = `<b style="font-size:16px">✨ Estilos de animación</b><p class="nota">Animan todas las cajas de golpe, de arriba abajo. Luego puedes retocar cada una en su pestaña 🎬. Si no te gusta, ↶ Deshacer.</p>` +
-    Object.entries(ESTILOS).map(([k, e]) => `<button type="button" class="btn borde" data-estilo="${k}" style="width:100%;justify-content:flex-start;text-align:left;margin-top:8px;flex-direction:column;align-items:flex-start;gap:2px">
-      <span>${e.n}</span><span class="nota" style="margin:0;font-weight:400">${e.d}</span></button>`).join('') +
-    `<div class="acciones" style="margin-top:14px"><button class="btn mini borde" type="button" onclick="elegir(null)">← Volver al fondo</button></div>`;
-  pn.querySelectorAll('[data-estilo]').forEach(b => b.onclick = () => aplicarEstilo(b.dataset.estilo));
-  pn.scrollIntoView({behavior: 'smooth', block: 'start'});
-}
 function aplicarEstilo(clave){
   const e = ESTILOS[clave]; antes();
   const orden = T.cajas.filter(c => !(c.tipo === 'texto' && !textoCaja(c) && !(c.relleno_op > 0 || c.marco > 0)))
@@ -4592,17 +4777,14 @@ function aplicarEstilo(clave){
   despues(); avisar('✅ Estilo aplicado');
   parar(); tiempo = 0; dibujar(); reproducir();
 }
-function panelMusica(){
-  sel = null; pintarCapas(); dibujar();
-  const pn = $('panel');
-  let h = `<b style="font-size:16px">🎵 Música</b><p class="nota">${ES_CIERRE
+function panelMusica(pn){
+  let h = `<p class="nota" style="margin-top:0">${ES_CIERRE
     ? 'Suena durante el cierre cuando se <b>añade al final</b> del vídeo (en «Encima del final» se mantiene el audio de tu vídeo). Al usarlo puedes quitarla.'
     : 'Se añade al vídeo al exportarlo.'} Con ▶ la oyes en la vista previa.</p>`;
   h += `<label>Archivo de audio (MP3, M4A, WAV…)</label><input type="file" accept="audio/*" id="subirAudio">`;
   if(T.musica) h += `<div class="acciones"><span class="chip">🎵 Música puesta</span><button class="btn mini borde" type="button" id="quitarAudio">Quitar música</button></div>` +
     `<div class="fila">${campoHTML({k: 'musica_inicio', l: 'Empezar desde el segundo', t: 'num', step: 0.5})}${campoHTML({k: 'musica_fundido', l: 'Fundido final (s)', t: 'num', step: 0.5})}</div>` +
     campoHTML({k: 'musica_volumen', l: 'Volumen', t: 'range', min: 0, max: 150, u: '%'});
-  h += `<div class="acciones" style="margin-top:14px"><button class="btn mini borde" type="button" onclick="elegir(null)">← Volver al fondo</button></div>`;
   pn.innerHTML = h;
   enlazar(pn, T);
   $('subirAudio').onchange = async e => {
@@ -4610,15 +4792,13 @@ function panelMusica(){
     const fd = new FormData(); fd.append('archivo', f);
     const r = await fetch('/api/subir_audio', {method: 'POST', body: fd}); const j = await r.json().catch(() => ({}));
     if(!r.ok){ alert(j.error || 'No se pudo subir'); return; }
-    antes(); T.musica = j.archivo; despues(); avisar('✅ Música puesta'); panelMusica(); };
-  const q = $('quitarAudio'); if(q) q.onclick = () => { antes(); T.musica = ''; despues(); panelMusica(); };
-  pn.scrollIntoView({behavior: 'smooth', block: 'start'});
+    antes(); T.musica = j.archivo; despues(); avisar('✅ Música puesta'); pintarHoja(); };
+  const q = $('quitarAudio'); if(q) q.onclick = () => { antes(); T.musica = ''; despues(); pintarHoja(); };
 }
 async function verReal(){
   avisar('Generando…');
   const r = await fetch(URLP + '/previa' + (ES_ANIM ? '?t=' + tiempo.toFixed(3) : ''), {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(T)});
-  const img = $('real'); img.src = URL.createObjectURL(await r.blob()); img.style.display = 'block';
-  img.scrollIntoView({behavior: 'smooth', block: 'center'});
+  const img = $('real'); img.src = URL.createObjectURL(await r.blob()); $('realModal').style.display = 'flex';
 }
 $('nombre').value = T.nombre;
 $('nombre').oninput = () => { T.nombre = $('nombre').value; sucio = true; };
@@ -4630,6 +4810,7 @@ if(ES_ANIM){
   tiempo = Math.min(T.duracion - 0.01, Math.max(0, ...T.cajas.map(c => +c.anim.entra + Math.max(+c.anim.ent_dur, c.anim.texto && c.anim.texto !== 'no' ? +c.anim.texto_dur : 0))) + 0.05);
 }
 dibujar(); pintarPanel();
+if(window.ResizeObserver) new ResizeObserver(() => pedirDibujo()).observe($('zona'));
 {% endraw %}</script>
 """
 
