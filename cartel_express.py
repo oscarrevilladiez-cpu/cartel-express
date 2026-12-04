@@ -38,7 +38,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.9.0"
+VERSION = "3.10.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -331,7 +331,7 @@ def pieza_nueva(formato="v916", ancho=None, alto=None, nombre=None, tipo="cartel
          "fondo": fondo_defecto(tipo),
          "cajas": {"portada": cajas_portada, "animacion": cajas_animacion, "cierre": cajas_cierre}.get(tipo, cajas_iniciales)(),
          "duracion": 5 if tipo == "cierre" else 8, "musica": "", "musica_inicio": 0, "musica_fundido": 1.5, "musica_volumen": 100,
-         "cierre_modo": "encima",
+         "cierre_modo": "encima", "cierre_video": "", "cierre_video_dur": 0, "cierre_video_textos": True,
          "modificado": time.time()}
     if tipo == "animacion":
         p["fondo"].update(tipo="degradado", color="#1B1464", color2="#E8552D", angulo=160, mov=True)
@@ -349,7 +349,7 @@ def normalizar_pieza(p):
     for k, v in fondo_defecto(p["tipo"]).items():
         fo.setdefault(k, v)
     for k, v in (("duracion", 8), ("musica", ""), ("musica_inicio", 0), ("musica_fundido", 1.5), ("musica_volumen", 100),
-                 ("cierre_modo", "encima")):
+                 ("cierre_modo", "encima"), ("cierre_video", ""), ("cierre_video_dur", 0), ("cierre_video_textos", True)):
         p.setdefault(k, v)
     for c in p.get("cajas", []):
         c["anim"] = limpiar_anim(c.get("anim"))
@@ -421,6 +421,9 @@ def limpiar_pieza(d, previa=None):
     p["musica_fundido"] = min(10, max(0, numero(d.get("musica_fundido"), 1.5)))
     p["musica_volumen"] = min(200, max(0, numero(d.get("musica_volumen"), 100)))
     p["cierre_modo"] = "final" if d.get("cierre_modo") == "final" else "encima"
+    p["cierre_video"] = d.get("cierre_video") if recurso_ok(d.get("cierre_video")) else ""
+    p["cierre_video_dur"] = max(0, numero(d.get("cierre_video_dur"), 0)) if p["cierre_video"] else 0
+    p["cierre_video_textos"] = bool(d.get("cierre_video_textos", True))
     p["cajas"] = [limpiar_caja(c) for c in (d.get("cajas") or []) if isinstance(c, dict)][:80]
     p["modificado"] = time.time()
     return p
@@ -1225,8 +1228,144 @@ def procesar_animacion(trabajo):
     log.unlink(missing_ok=True)
 
 
+TRANSICION = 0.5   # segundos del fundido entre el vídeo y el cierre añadido
+
+
+def lanzar_ffmpeg(cmd, trabajo, escena=None, n=0, w2=0, h2=0):
+    """Ejecuta FFmpeg; si hay escena, le va pasando los fotogramas del cierre por la entrada estándar."""
+    log = TEMP / f"{trabajo['id']}.log"
+    with open(log, "w", encoding="utf-8", errors="ignore") as flog:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if escena else subprocess.DEVNULL, stderr=flog, **SIN_VENTANA)
+        if escena:
+            ox, oy = (w2 - escena.W) // 2, (h2 - escena.H) // 2
+            fps = float(trabajo["_fps"])
+            try:
+                for i in range(n):
+                    im = escena.fotograma(i / fps)
+                    if im.size != (w2, h2):
+                        lienzo = Image.new("RGBA", (w2, h2), (0, 0, 0, 0))
+                        lienzo.paste(im, (ox, oy))
+                        im = lienzo
+                    proc.stdin.write(im.tobytes())
+                    trabajo["progreso"] = max(2, min(99, int((i + 1) / n * 100)))
+                proc.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
+        else:
+            trabajo["progreso"] = 50
+        proc.wait()
+    if proc.returncode != 0:
+        try:
+            txt = log.read_text("utf-8", errors="ignore").strip().splitlines()[-3:]
+        except Exception:
+            txt = []
+        raise RuntimeError(" | ".join(txt) or "FFmpeg ha fallado.")
+    log.unlink(missing_ok=True)
+
+
+def procesar_cierre_final(trabajo):
+    """Añade el cierre detrás del vídeo: sobre su último fotograma congelado o sobre un vídeo de cierre,
+    con transición (corte, fundido o a negro) y, si la plantilla la tiene, con música."""
+    ruta_video = str(trabajo["video"])
+    w, h, dur, fps, audio = analizar_video(ruta_video)
+    if dur <= 0:
+        raise ValueError("No se ha podido leer la duración del vídeo.")
+    fps = fps or 25.0
+    trabajo["_fps"] = fps
+    w2, h2 = w - w % 2, h - h % 2
+    pieza = copy.deepcopy(trabajo["pieza"])
+    modo_tr = trabajo.get("transicion") if trabajo.get("transicion") in ("corte", "fundido", "negro") else "fundido"
+    TR = 0.0 if modo_tr == "corte" else min(TRANSICION, dur / 2)
+    cv = pieza.get("cierre_video") if recurso_ok(pieza.get("cierre_video")) else ""
+    audio_cv = False
+    temp_png = None
+    if cv:
+        _, _, dcv, _, audio_cv = analizar_video(RECURSOS / cv)
+        D = min(float(pieza["duracion"]), dcv) if dcv > 0 else float(pieza["duracion"])
+        textos = bool(trabajo.get("textos", True))
+    else:
+        D = float(pieza["duracion"])
+        textos = True
+        temp_png = TEMP / f"{trabajo['id']}_ultimo.png"
+        for desde in (["-sseof", "-1"], ["-ss", f"{max(0, dur - 0.2):.3f}"]):
+            subprocess.run([FFMPEG, "-y", "-hide_banner", "-loglevel", "error"] + desde +
+                           ["-i", ruta_video, "-update", "1", "-q:v", "2", str(temp_png)],
+                           capture_output=True, timeout=300, **SIN_VENTANA)
+            if temp_png.exists() and temp_png.stat().st_size > 0:
+                break
+        else:
+            raise RuntimeError("No he podido sacar el último fotograma del vídeo.")
+    D = max(0.5, D)
+    pieza["duracion"] = D
+    t0 = dur - TR if modo_tr == "fundido" else dur
+    total = t0 + D
+
+    cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", ruta_video]
+    if cv:
+        cmd += ["-i", str(RECURSOS / cv)]
+    else:
+        cmd += ["-loop", "1", "-framerate", f"{fps:.3f}", "-t", f"{D + 0.5:.3f}", "-i", str(temp_png)]
+    sig = 2
+    musica = RECURSOS / pieza["musica"] if trabajo.get("musica", True) and recurso_ok(pieza.get("musica")) else None
+    if musica:
+        cmd += ["-ss", f"{float(pieza.get('musica_inicio', 0)):.3f}", "-i", str(musica)]
+        i_mus = sig
+        sig += 1
+    escena = n = None
+    if textos:
+        escena = Escena(pieza, trabajo["valores"], min(w2 / pieza["ancho"], h2 / pieza["alto"]))
+        n = max(1, int(round(D * fps)))
+        cmd += ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{w2}x{h2}", "-r", f"{fps:.3f}", "-i", "-"]
+        i_raw = sig
+
+    ajuste = (f"fps={fps:.3f},scale={w2}:{h2}:force_original_aspect_ratio=decrease,"
+              f"pad={w2}:{h2}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,settb=AVTB")
+    v0 = f"[0:v]{ajuste},tpad=stop_mode=clone:stop_duration=2,trim=duration={dur:.3f},setpts=PTS-STARTPTS"
+    v1 = f"[1:v]{ajuste},tpad=stop_mode=clone:stop_duration=2,trim=duration={D:.3f},setpts=PTS-STARTPTS"
+    AF = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
+    a0 = (f"[0:a]{AF},apad,atrim=duration={dur:.3f},asetpts=PTS-STARTPTS" if audio
+          else f"anullsrc=r=48000:cl=stereo,atrim=duration={dur:.3f}")
+    if musica:
+        f = min(float(pieza.get("musica_fundido", 1.5)), D)
+        vol = float(pieza.get("musica_volumen", 100)) / 100
+        a1 = f"[{i_mus}:a]{AF},volume={vol:.2f},apad,atrim=duration={D:.3f},asetpts=PTS-STARTPTS"
+        if f > 0:
+            a1 += f",afade=t=out:st={D - f:.3f}:d={f:.3f}"
+    elif cv and audio_cv:
+        a1 = f"[1:a]{AF},apad,atrim=duration={D:.3f},asetpts=PTS-STARTPTS"
+    else:
+        a1 = f"anullsrc=r=48000:cl=stereo,atrim=duration={D:.3f}"
+    if modo_tr == "negro":
+        v0 += f",fade=t=out:st={dur - TR:.3f}:d={TR:.3f}"
+        v1 += f",fade=t=in:st=0:d={TR:.3f}"
+        a0 += f",afade=t=out:st={dur - TR:.3f}:d={TR:.3f}"
+        a1 += f",afade=t=in:st=0:d={TR:.3f}"
+    partes = [v0 + "[v0]", v1 + "[v1]", a0 + "[a0]", a1 + "[a1]"]
+    if modo_tr == "fundido":
+        partes += [f"[v0][v1]xfade=transition=fade:duration={TR:.3f}:offset={t0:.3f}[vb]",
+                   f"[a0][a1]acrossfade=d={TR:.3f}[au]"]
+    else:
+        partes += ["[v0][v1]concat=n=2:v=1:a=0[vb]", "[a0][a1]concat=n=2:v=0:a=1[au]"]
+    if textos:
+        partes += [f"[{i_raw}:v]setpts=PTS-STARTPTS+{t0:.3f}/TB[cap]",
+                   "[vb][cap]overlay=0:0:eof_action=pass,format=yuv420p[v]"]
+    else:
+        partes += ["[vb]null[v]"]
+    salida = SALIDAS / trabajo["archivo"]
+    cmd += ["-filter_complex", ";".join(partes), "-map", "[v]", "-map", "[au]",
+            "-c:a", "aac", "-b:a", "192k", "-c:v", "libx264", "-preset", "veryfast", "-crf", str(CALIDAD_CRF),
+            "-movflags", "+faststart", "-t", f"{total:.3f}", str(salida)]
+    try:
+        lanzar_ffmpeg(cmd, trabajo, escena, n or 0, w2, h2)
+    finally:
+        if temp_png:
+            temp_png.unlink(missing_ok=True)
+
+
 def procesar_cierre(trabajo):
-    """Pone la animación del cierre encima del final del vídeo o la añade después (con el último fotograma congelado)."""
+    """Pone la animación del cierre encima del final del vídeo, o la añade después."""
+    if trabajo.get("cierre_modo") == "final":
+        return procesar_cierre_final(trabajo)
     w, h, dur, fps, audio = analizar_video(trabajo["video"])
     if dur <= 0:
         raise ValueError("No se ha podido leer la duración del vídeo.")
@@ -1688,11 +1827,13 @@ def pieza_cierre(pid, tid):
     except Exception as e:
         return jsonify(error=f"No puedo leer ese vídeo: {e}"), 400
     modo = "final" if request.form.get("modo") == "final" else "encima"
+    extra = {"transicion": request.form.get("transicion") if request.form.get("transicion") in ("corte", "fundido", "negro") else "fundido",
+             "textos": request.form.get("textos", "1") == "1", "musica": request.form.get("musica", "1") == "1"}
     ids = []
     for valores in filas_de(request.form)[:30]:
         tid2 = nuevo_id()
         TRABAJOS[tid2] = {"id": tid2, "estado": "en cola", "progreso": 0, "error": "", "modo": "cierre",
-                          "cierre_modo": modo, "pieza": copy.deepcopy(t), "video": str(ruta_video),
+                          "cierre_modo": modo, "pieza": copy.deepcopy(t), "video": str(ruta_video), **extra,
                           "valores": {k: str(v) for k, v in valores.items()},
                           "etiqueta": etiqueta_valores(valores, t), "proyecto": pr["nombre"], "drive": False,
                           "archivo": nombre_salida(Path(video.filename).stem, valores, t, ".mp4")}
@@ -1827,6 +1968,21 @@ def api_subir_audio():
         ruta.unlink(missing_ok=True)
         return jsonify(error="No puedo leer ese audio."), 400
     return jsonify(archivo=ruta.name, duracion=duracion)
+
+
+@app.post("/api/subir_video")
+def api_subir_video():
+    ruta = guardar_subida(request.files.get("archivo"), RECURSOS, nuevo_id(), {".mp4", ".mov", ".m4v", ".webm", ".mkv"})
+    if not ruta:
+        return jsonify(error="Usa un vídeo MP4, MOV o WEBM."), 400
+    try:
+        w, h, dur, fps, audio = analizar_video(ruta)
+    except Exception:
+        dur = 0
+    if dur <= 0:
+        ruta.unlink(missing_ok=True)
+        return jsonify(error="No puedo leer ese vídeo."), 400
+    return jsonify(archivo=ruta.name, duracion=round(dur, 2), audio=bool(audio))
 
 
 @app.get("/recurso/<path:nombre>")
@@ -2840,7 +2996,7 @@ HTML_CIERRE_USAR = r"""
   <h1 style="margin:0;font-size:19px">{{ t.nombre }}</h1>
   <a class="btn mini borde" href="/p/{{ pr.id }}/t/{{ t.id }}/editar" style="margin-left:auto">✏️</a>
 </div>
-<p class="nota">{{ pr.nombre }} · cierre de {{ t.duracion }} s</p>
+<p class="nota">{{ pr.nombre }} · cierre de {{ t.duracion }} s{% if t.cierre_video %} · 🎞 con vídeo de cierre{% endif %}{% if t.musica %} · 🎵 con música{% endif %}</p>
 
 <h2>Tu vídeo</h2>
 <div class="carta">
@@ -2852,6 +3008,16 @@ HTML_CIERRE_USAR = r"""
     <button type="button" data-v="final">Añadido al final</button>
   </div>
   <p class="nota" id="explModo"></p>
+  <div id="opcFinal" style="display:none">
+    <label>Paso de tu vídeo al cierre</label>
+    <div class="seg" id="segTr">
+      <button type="button" data-v="corte">✂️ Corte</button>
+      <button type="button" data-v="fundido">🌫️ Fundido</button>
+      <button type="button" data-v="negro">⬛ A negro</button>
+    </div>
+    {% if t.cierre_video %}<label class="check"><input type="checkbox" id="chTextos"> 🎞 Poner los textos encima del vídeo de cierre</label>{% endif %}
+    {% if t.musica %}<label class="check"><input type="checkbox" id="chMusica" checked> 🎵 Poner la música de la plantilla</label>{% endif %}
+  </div>
 </div>
 
 <h2>Datos</h2>
@@ -2867,16 +3033,30 @@ HTML_CIERRE_USAR = r"""
 <script>{% raw %}
 const $ = id => document.getElementById(id);
 const campos = T.cajas.filter(c => c.tipo === 'texto' && c.campo !== 'fijo');
-let modo = T.cierre_modo || 'encima', info = null;
+let modo = T.cierre_modo || 'encima', info = null, trans = 'fundido';
 document.querySelectorAll('#segModo button').forEach(b => { b.classList.toggle('on', b.dataset.v === modo);
   b.onclick = () => { modo = b.dataset.v; document.querySelectorAll('#segModo button').forEach(x => x.classList.toggle('on', x === b)); explicar(); }; });
+document.querySelectorAll('#segTr button').forEach(b => { b.classList.toggle('on', b.dataset.v === trans);
+  b.onclick = () => { trans = b.dataset.v; document.querySelectorAll('#segTr button').forEach(x => x.classList.toggle('on', x === b)); explicar(); }; });
+if($('chTextos')){ $('chTextos').checked = T.cierre_video_textos !== false; $('chTextos').onchange = explicar; }
+if($('chMusica')) $('chMusica').onchange = explicar;
+const marcado = id => $(id) ? $(id).checked : false;
 function explicar(){
-  const D = +T.duracion, coma = n => n.toFixed(1).replace('.', ',');
-  $('explModo').textContent = modo === 'encima'
-    ? `La animación aparece encima de los últimos ${coma(D)} s del vídeo. El audio queda igual.`
-    : `La animación se añade después del vídeo (${coma(D)} s más), sobre su último fotograma congelado. El audio se mantiene y el final queda en silencio.`;
+  const cv = modo === 'final' && T.cierre_video;
+  const D = cv ? Math.min(+T.duracion, +T.cierre_video_dur || +T.duracion) : +T.duracion, coma = n => n.toFixed(1).replace('.', ',');
+  const solape = modo === 'final' && trans === 'fundido' ? 0.5 : 0;
+  $('opcFinal').style.display = modo === 'final' ? '' : 'none';
+  let txt;
+  if(modo === 'encima') txt = `La animación aparece encima de los últimos ${coma(D)} s del vídeo. El audio queda igual.`;
+  else {
+    txt = cv ? `Después de tu vídeo va el vídeo de cierre (${coma(D)} s)` + (marcado('chTextos') ? ' con tus textos encima.' : ', tal cual, sin textos.')
+             : `La animación se añade después del vídeo (${coma(D)} s más), sobre su último fotograma congelado.`;
+    txt += marcado('chMusica') ? ' Durante el cierre suena la música de la plantilla.'
+         : cv ? ' Durante el cierre se oye el sonido del vídeo de cierre (si tiene).' : ' El cierre queda en silencio.';
+  }
+  $('explModo').textContent = txt;
   if(info) $('infoVideo').textContent = `Dura ${coma(info.d)} s · ${info.w}×${info.h} · ` +
-    (modo === 'encima' ? `el cierre empieza en el segundo ${coma(Math.max(0, info.d - D))}` : `el resultado durará ${coma(info.d + D)} s`);
+    (modo === 'encima' ? `el cierre empieza en el segundo ${coma(Math.max(0, info.d - D))}` : `el resultado durará ${coma(info.d + D - solape)} s`);
 }
 $('video').onchange = e => {
   const f = e.target.files[0]; if(!f) return;
@@ -2919,6 +3099,8 @@ async function verPrevia(){
 function generar(){
   const f = $('video').files[0]; if(!f){ alert('Primero elige el vídeo.'); return; }
   const fd = new FormData(); fd.append('video', f); fd.append('filas', JSON.stringify(filas())); fd.append('modo', modo);
+  fd.append('transicion', trans); fd.append('textos', !$('chTextos') || $('chTextos').checked ? '1' : '0');
+  fd.append('musica', !$('chMusica') || $('chMusica').checked ? '1' : '0');
   const btn = $('bVideo'); btn.disabled = true;
   const caja = $('resVideo');
   caja.innerHTML = `<div class="carta" style="margin-top:12px"><div class="estado">Subiendo vídeo… <b>0%</b></div><div class="barra"><b></b></div></div>`;
@@ -3140,6 +3322,7 @@ function aplicarRevelado(d, c){
 }
 function aplicarTiempo(){
   if(!ES_ANIM) return;
+  if(ES_CIERRE) sincronizarCierre();
   const Ws = esc.clientWidth, Hs = esc.clientHeight, dur = +T.duracion, fo = T.fondo;
   esc.classList.toggle('pausa', !reproduciendo);
   if(fo.tipo === 'degradado' && fo.mov) $('bgColor').style.background = fondoCSS(fo, +fo.angulo + GIRO * tiempo / dur);
@@ -3268,6 +3451,7 @@ function medir(){
 }
 function dibujar(){
   medir();
+  if(ES_CIERRE){ videoCierre(); sincronizarCierre(); }
   const Ws = esc.clientWidth, Hs = esc.clientHeight, bs = Math.min(Ws, Hs);
   const fo = T.fondo;
   const conImg = fo.tipo === 'imagen' && fo.imagen;
@@ -3561,9 +3745,17 @@ function panelFondo(pn){
   if(ES_CIERRE) h += `<div class="carta" style="background:var(--acento2);border:0;margin:8px 0"><b>🔚 Cómo va este cierre en tu vídeo</b>
     <div class="seg" id="segCierre"><button type="button" data-cm="encima">Encima del final</button><button type="button" data-cm="final">Añadido al final</button></div>
     <p class="nota" style="margin-top:6px">${T.cierre_modo === 'final'
-      ? 'Se añade después del vídeo, sobre el último fotograma congelado. Con el fondo semitransparente se verá ese fotograma detrás.'
-      : 'Aparece encima de los últimos segundos del vídeo. Con el fondo semitransparente se ve el vídeo debajo.'}
-      Dura lo que pongas en <b>Duración</b> (abajo). El audio de tu vídeo se respeta.</p>
+      ? (T.cierre_video ? 'Se añade después de tu vídeo, sobre el <b>vídeo de cierre</b> de abajo.' : 'Se añade después de tu vídeo, sobre su último fotograma congelado. Con el fondo semitransparente se verá ese fotograma detrás.') +
+        ' Si le pones 🎵 Música, sonará durante el cierre. Al usarlo eliges la transición (corte, fundido o a negro).'
+      : 'Aparece encima de los últimos segundos del vídeo. Con el fondo semitransparente se ve el vídeo debajo. El audio de tu vídeo se respeta.'}
+      Dura lo que pongas en <b>Duración</b> (abajo).</p>
+    ${T.cierre_modo === 'final' ? `<div class="bloque"><b>🎞 Vídeo de cierre (opcional)</b>
+      <p class="nota">En vez del último fotograma congelado, detrás de tu vídeo se pega este vídeo ya hecho. Al usarlo eliges si lleva tus textos encima o va tal cual.</p>
+      <input type="file" accept="video/*" id="subirCV">
+      ${T.cierre_video ? `<div class="acciones"><span class="chip">🎞 Vídeo puesto · ${(+T.cierre_video_dur).toFixed(1).replace('.', ',')} s</span>
+        <button class="btn mini borde" type="button" id="quitarCV">Quitar vídeo</button></div>
+        <label class="check"><input type="checkbox" id="cvTextos"> Poner mis textos encima (se puede cambiar al usarlo)</label>
+        <p class="nota">El cierre dura lo que el vídeo. Si bajas la <b>Duración</b>, el vídeo se corta ahí. Si tiene sonido, se oye (salvo que le pongas música).</p>` : ''}</div>` : ''}
     <label>Vídeo o foto de prueba (solo para ver cómo queda; no se guarda)</label><input type="file" accept="video/*,image/*" id="prueba"></div>`;
   if(ES_PORTADA) h += `<div class="carta" style="background:var(--acento2);border:0;margin:8px 0"><b>📸 En una portada el fondo es el vídeo.</b>
     <p class="nota" style="margin-top:4px">Este fondo va <b>encima</b> del vídeo: déjalo en 0% para verlo limpio, o súbelo un poco para oscurecerlo o teñirlo.</p>
@@ -3591,7 +3783,7 @@ function panelFondo(pn){
   if(ES_ANIM) h += `<div class="bloque"><b>⏱ Duración de la animación</b><div class="fila"><div><input type="number" id="durT" min="1" max="60" step="0.5"></div><div class="nota" style="align-self:center">segundos (máx. 60)</div></div></div>`;
   pn.innerHTML = h;
   if(ES_CIERRE) pn.querySelectorAll('[data-cm]').forEach(b => { b.classList.toggle('on', T.cierre_modo === b.dataset.cm);
-    b.onclick = () => { antes(); T.cierre_modo = b.dataset.cm; despues(); pintarPanel(); }; });
+    b.onclick = () => { antes(); T.cierre_modo = b.dataset.cm; despues(); videoCierre(); pintarPanel(); }; });
   const dT = $('durT'); if(dT){ dT.value = T.duracion; dT.onchange = () => { antes(); T.duracion = Math.min(60, Math.max(1, parseFloat(dT.value) || 8));
     $('barraT').max = T.duracion; tiempo = Math.min(tiempo, T.duracion); despues(); dibujar(); }; }
   enlazar(pn, fo);
@@ -3599,13 +3791,45 @@ function panelFondo(pn){
   const c3 = $('c3'); if(c3) c3.onclick = () => { antes(); fo.color3 = '#FFD400'; despues(); pintarPanel(); dibujar(); };
   const q3 = $('q3'); if(q3) q3.onclick = () => { antes(); fo.color3 = ''; despues(); pintarPanel(); dibujar(); };
   const pr = $('prueba'); if(pr) pr.onchange = e => ponerPrueba(e.target.files[0]);
+  const scv = $('subirCV'); if(scv) scv.onchange = async e => {
+    const f = e.target.files[0]; if(!f) return; avisar('Subiendo vídeo de cierre…');
+    const fd = new FormData(); fd.append('archivo', f);
+    const r = await fetch('/api/subir_video', {method: 'POST', body: fd}); const j = await r.json().catch(() => ({}));
+    if(!r.ok){ alert(j.error || 'No se pudo subir'); return; }
+    antes(); T.cierre_video = j.archivo; T.cierre_video_dur = j.duracion; T.duracion = Math.min(60, Math.max(1, r1(j.duracion)));
+    $('barraT').max = T.duracion; tiempo = Math.min(tiempo, T.duracion); despues();
+    avisar('✅ Vídeo de cierre puesto'); videoCierre(); pintarPanel(); dibujar(); };
+  const qcv = $('quitarCV'); if(qcv) qcv.onclick = () => { antes(); T.cierre_video = ''; T.cierre_video_dur = 0; despues(); videoCierre(); pintarPanel(); dibujar(); };
+  const cvt = $('cvTextos'); if(cvt){ cvt.checked = T.cierre_video_textos !== false;
+    cvt.onchange = () => { antes(); T.cierre_video_textos = cvt.checked; despues(); }; }
   const sf = $('subirFondo'); if(sf) sf.onchange = async e => { const r = await subir(e.target.files[0]); if(r){ antes(); fo.imagen = r; despues(); dibujar(); pintarPanel(); } };
   const q = $('quitarFondo'); if(q) q.onclick = () => { antes(); fo.imagen = ''; despues(); dibujar(); pintarPanel(); };
 }
 
+let hayPrueba = false;
+function videoCierre(){
+  /* En el editor, el vídeo de cierre se ve de fondo (si no hay una prueba puesta) */
+  if(!ES_CIERRE || hayPrueba) return;
+  const caja = $('bgPruebaCaja'), ver = T.cierre_modo === 'final' && T.cierre_video;
+  const ya = $('bgPrueba');
+  if(!ver){ caja.innerHTML = ''; return; }
+  if(ya && ya.dataset.cv === T.cierre_video) return;
+  caja.innerHTML = '';
+  const el = Object.assign(document.createElement('video'), {muted: true, playsInline: true, preload: 'auto'});
+  el.id = 'bgPrueba'; el.dataset.cv = T.cierre_video; el.src = '/recurso/' + T.cierre_video;
+  el.style.display = 'block'; el.style.objectFit = 'contain'; el.style.background = '#000';
+  el.onloadeddata = () => { try{ el.currentTime = tiempo; }catch(e){} };
+  caja.appendChild(el);
+}
+function sincronizarCierre(){
+  const v = $('bgPrueba'); if(!v || !v.dataset.cv) return;
+  if(reproduciendo){ if(v.paused){ try{ v.currentTime = tiempo; }catch(e){} v.play().catch(() => {}); } }
+  else { if(!v.paused) v.pause(); if(Math.abs(v.currentTime - tiempo) > 0.05){ try{ v.currentTime = tiempo; }catch(e){} } }
+}
 function ponerPrueba(archivo){
   const caja = $('bgPruebaCaja'); caja.innerHTML = '';
-  if(!archivo) return;
+  hayPrueba = !!archivo;
+  if(!archivo){ videoCierre(); return; }
   const url = URL.createObjectURL(archivo);
   const el = archivo.type.startsWith('video') ? Object.assign(document.createElement('video'), {muted: true, loop: true, autoplay: true, playsInline: true})
                                                : document.createElement('img');
@@ -3703,7 +3927,9 @@ function aplicarEstilo(clave){
 function panelMusica(){
   sel = null; pintarCapas(); dibujar();
   const pn = $('panel');
-  let h = `<b style="font-size:16px">🎵 Música</b><p class="nota">Se añade al vídeo al exportarlo. Con ▶ la oyes en la vista previa.</p>`;
+  let h = `<b style="font-size:16px">🎵 Música</b><p class="nota">${ES_CIERRE
+    ? 'Suena durante el cierre cuando se <b>añade al final</b> del vídeo (en «Encima del final» se mantiene el audio de tu vídeo). Al usarlo puedes quitarla.'
+    : 'Se añade al vídeo al exportarlo.'} Con ▶ la oyes en la vista previa.</p>`;
   h += `<label>Archivo de audio (MP3, M4A, WAV…)</label><input type="file" accept="audio/*" id="subirAudio">`;
   if(T.musica) h += `<div class="acciones"><span class="chip">🎵 Música puesta</span><button class="btn mini borde" type="button" id="quitarAudio">Quitar música</button></div>` +
     `<div class="fila">${campoHTML({k: 'musica_inicio', l: 'Empezar desde el segundo', t: 'num', step: 0.5})}${campoHTML({k: 'musica_fundido', l: 'Fundido final (s)', t: 'num', step: 0.5})}</div>` +
