@@ -40,7 +40,7 @@ from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageEnhance, ImageFil
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.13.0"
+VERSION = "3.13.1"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -3753,6 +3753,7 @@ main{padding-top:8px}
 .linea .bar i{position:absolute;top:0;bottom:0;background:rgba(0,0,0,.18)}
 .linea .cab{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--tinta);pointer-events:none}
 #esc.pausa .el.fuera{opacity:.18!important;outline:1px dashed rgba(255,255,255,.7)}
+#esc.pausa .el.fuera.sel{opacity:.6!important}
 body{overflow:hidden}
 #ed{position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;background:var(--fondo)}
 #edTop{display:flex;gap:6px;align-items:center;padding:8px 10px;padding-top:calc(8px + env(safe-area-inset-top));background:var(--noche)}
@@ -4717,7 +4718,7 @@ function anadir(tipo, formaElegida){
     interlineado: 1.15, espaciado: 0, palabras: 0, negrita: true, cursiva: false, mayus: false, alin_h: 'centro', alin_v: 'medio', color: '#FFFFFF',
     borde: 0, borde_color: '#000000', sombra: false, sombra_color: '#000000', sombra_op: 70, sombra_x: 0.4, sombra_y: 0.4, sombra_blur: 0.8,
     relleno_color: esForma ? '#E8552D' : '#000000', relleno_op: esForma ? 100 : 0, radio: 0, margen: 0, marco: 0, marco_color: '#FFFFFF', opacidad: 100,
-    anim: {entra: ES_ANIM ? Math.round(tiempo * 10) / 10 : 0, sale: 999, ent: 'fundido', ent_dur: 0.6, sal: 'ninguna', sal_dur: 0.5, durante: 'nada', texto: 'no', texto_dur: 1.5},
+    anim: {entra: ES_ANIM ? Math.max(0, Math.floor((tiempo - 0.7) * 10) / 10) : 0, sale: 999, ent: 'fundido', ent_dur: 0.6, sal: 'ninguna', sal_dur: 0.5, durante: 'nada', texto: 'no', texto_dur: 1.5},
     forma: esForma ? (formaElegida || 'rect') : 'rect', giro: 0};
   if(esForma){
     const cuadrado = w => Math.round(w * T.ancho / T.alto * 10) / 10;   // mismo ancho y alto en píxeles
