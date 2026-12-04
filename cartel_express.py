@@ -40,7 +40,7 @@ from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageEnhance, ImageFil
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.15.0"
+VERSION = "3.16.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -1198,6 +1198,10 @@ def unidades_texto(texto, modo):
 def capa_de_caja(Wc, Hc, c, valores, ejemplo, revelar=None):
     """Dibuja una caja en su propia capa. Devuelve (capa, x, y, (bx, by, bw, bh)) o None.
     revelar = cuántas letras o palabras se ven (para la máquina de escribir); None = todo."""
+    if c["tipo"] == "imagen":   # al usar la plantilla se puede cambiar la foto de la caja
+        nueva = (valores or {}).get(c["id"])
+        if isinstance(nueva, str) and nueva and recurso_ok(nueva):
+            c = dict(c, imagen=nueva)
     base = min(Wc, Hc)
     bx, by = Wc * float(c["x"]) / 100, Hc * float(c["y"]) / 100
     bw, bh = max(1.0, Wc * float(c["w"]) / 100), max(1.0, Hc * float(c["h"]) / 100)
@@ -3262,6 +3266,12 @@ nav{margin-left:auto;display:flex;gap:4px}
 nav a{color:#C9D3F5;text-decoration:none;padding:7px 10px;border-radius:999px;font-weight:600;font-size:14px}
 nav a.on{background:rgba(255,255,255,.16);color:#fff}
 main{max-width:820px;margin:0 auto;padding:14px 12px 110px}
+.fotosFila{display:flex;flex-direction:column;gap:8px}
+.fotoU{display:flex;align-items:center;gap:10px;background:var(--campo);border:1px solid var(--linea);border-radius:10px;padding:6px 8px}
+.fotoU .mi{width:52px;height:52px;flex:0 0 auto;border-radius:8px;overflow:hidden;display:flex;align-items:center;justify-content:center;
+  background:repeating-conic-gradient(#E3E8F3 0 25%,#F4F6FB 0 50%) 50%/10px 10px}
+.fotoU img{max-width:100%;max-height:100%}
+.fotoU b{flex:1;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pegado{position:sticky;top:var(--cab,56px);z-index:12;background:var(--fondo);margin:0 -12px;padding:8px 12px 10px;
   box-shadow:0 8px 10px -9px rgba(20,36,94,.35)}
 .pegado #previa{display:block!important;max-width:100%;max-height:34vh!important;margin:0 auto!important;border-radius:8px;min-height:60px;
@@ -3360,6 +3370,35 @@ function pintarGuias(cont, fmt, W, H){
 }
 function guiasActivas(v){ try{ if(v !== undefined) localStorage.setItem('guias', v ? '1' : '0'); return localStorage.getItem('guias') !== '0'; }catch(e){ return v !== undefined ? v : true; } }
 if('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(()=>{});
+/* Al usar una plantilla: cambiar las fotos de sus cajas de imagen (por cada versión) */
+function anadirFotosFila(n, ant){
+  if(typeof T === 'undefined') return;
+  const imgs = T.cajas.filter(c => c.tipo === 'imagen');
+  if(!imgs.length) return;
+  n.insertAdjacentHTML('beforeend', '<label>Fotos e imágenes</label>');
+  const cont = document.createElement('div'); cont.className = 'fotosFila';
+  imgs.forEach(c => {
+    const prev = ant && ant.querySelector(`[data-k="${c.id}"]`);
+    const d = document.createElement('div'); d.className = 'fotoU';
+    d.innerHTML = `<span class="mi"><img alt=""></span><b></b><label class="btn mini borde" style="margin:0">Cambiar<input type="file" accept="image/*" style="display:none"></label>
+      <button type="button" class="btn mini borde q" title="Volver a la de la plantilla">↺</button><input type="hidden" data-k="${c.id}">`;
+    d.querySelector('b').textContent = c.nombre || 'Imagen';
+    const h = d.querySelector('input[type=hidden]'), im = d.querySelector('img');
+    const pintar = () => { const v = h.value || c.imagen; im.src = v ? '/recurso/' + v : ''; im.style.visibility = v ? '' : 'hidden';
+      d.querySelector('.q').style.display = h.value ? '' : 'none'; };
+    h.value = prev ? prev.value : ''; pintar();
+    d.querySelector('input[type=file]').onchange = async e => {
+      const f = e.target.files[0]; if(!f) return; avisar('Subiendo…');
+      const fd = new FormData(); fd.append('archivo', f);
+      const r = await fetch('/api/subir', {method: 'POST', body: fd}); const j = await r.json().catch(() => ({}));
+      if(!r.ok){ alert(j.error || 'No se pudo subir'); return; }
+      h.value = j.archivo; pintar(); avisar('✅ Imagen cambiada'); refrescarUsar(); };
+    d.querySelector('.q').onclick = () => { h.value = ''; pintar(); refrescarUsar(); };
+    cont.appendChild(d);
+  });
+  n.appendChild(cont);
+}
+function refrescarUsar(){ if(typeof refrescarCapa === 'function') refrescarCapa(); else if(typeof pedirPrevia === 'function') pedirPrevia(); }
 function avisar(t){ const a=document.getElementById('aviso'); a.textContent=t; a.classList.add('ver');
   clearTimeout(window._av); window._av=setTimeout(()=>a.classList.remove('ver'),2200); }
 </script>
@@ -3632,7 +3671,7 @@ function anadirFila(){
   const ant = document.querySelector('#filas .fila-datos:last-child');
   const n = document.createElement('div'); n.className = 'carta fila-datos'; n.style.borderLeft = '4px solid var(--acento)';
   n.innerHTML = '<div style="display:flex;justify-content:space-between;font-weight:700"><span class="num"></span><button type="button" class="x" style="background:none;border:0;font-size:24px;color:var(--suave)">×</button></div>';
-  if(!campos.length) n.insertAdjacentHTML('beforeend', '<p class="nota">Esta pieza no tiene campos para rellenar: todo es fijo.</p>');
+  if(!campos.length && !T.cajas.some(c => c.tipo === 'imagen')) n.insertAdjacentHTML('beforeend', '<p class="nota">Esta pieza no tiene campos para rellenar: todo es fijo.</p>');
   campos.forEach(c => {
     const l = document.createElement('label'); l.textContent = c.nombre || 'Texto';
     let i;
@@ -3644,6 +3683,7 @@ function anadirFila(){
     else if(!ant && c.campo === 'texto') i.value = c.texto || '';
     n.append(l, i);
   });
+  anadirFotosFila(n, ant);
   n.querySelector('.x').onclick = () => { n.remove(); renumerar(); };
   $('filas').appendChild(n); renumerar();
 }
@@ -3838,7 +3878,7 @@ function anadirFila(){
   const ant = document.querySelector('#filas .fila-datos:last-child');
   const n = document.createElement('div'); n.className = 'carta fila-datos'; n.style.borderLeft = '4px solid var(--acento)';
   n.innerHTML = '<div style="display:flex;justify-content:space-between;font-weight:700"><span class="num"></span><button type="button" class="x" style="background:none;border:0;font-size:24px;color:var(--suave)">×</button></div>';
-  if(!campos.length) n.insertAdjacentHTML('beforeend', '<p class="nota">Esta plantilla no tiene campos para rellenar: todo es fijo.</p>');
+  if(!campos.length && !T.cajas.some(c => c.tipo === 'imagen')) n.insertAdjacentHTML('beforeend', '<p class="nota">Esta plantilla no tiene campos para rellenar: todo es fijo.</p>');
   campos.forEach(c => {
     const l = document.createElement('label'); l.textContent = c.nombre || 'Texto';
     let i;
@@ -3851,6 +3891,7 @@ function anadirFila(){
     i.addEventListener('input', refrescarCapa);
     n.append(l, i);
   });
+  anadirFotosFila(n, ant);
   n.querySelector('.x').onclick = () => { n.remove(); renumerar(); refrescarCapa(); };
   $('filas').appendChild(n); renumerar();
 }
@@ -3951,7 +3992,7 @@ function anadirFila(){
   const ant = document.querySelector('#filas .fila-datos:last-child');
   const n = document.createElement('div'); n.className = 'carta fila-datos'; n.style.borderLeft = '4px solid var(--acento)';
   n.innerHTML = '<div style="display:flex;justify-content:space-between;font-weight:700"><span class="num"></span><button type="button" class="x" style="background:none;border:0;font-size:24px;color:var(--suave)">×</button></div>';
-  if(!campos.length) n.insertAdjacentHTML('beforeend', '<p class="nota">Esta animación no tiene campos para rellenar: todo es fijo.</p>');
+  if(!campos.length && !T.cajas.some(c => c.tipo === 'imagen')) n.insertAdjacentHTML('beforeend', '<p class="nota">Esta animación no tiene campos para rellenar: todo es fijo.</p>');
   campos.forEach(c => {
     const l = document.createElement('label'); l.textContent = c.nombre || 'Texto';
     let i;
@@ -3964,6 +4005,7 @@ function anadirFila(){
     i.addEventListener('input', pedirPrevia);
     n.append(l, i);
   });
+  anadirFotosFila(n, ant);
   n.querySelector('.x').onclick = () => { n.remove(); renumerar(); pedirPrevia(); };
   $('filas').appendChild(n); renumerar();
 }
@@ -4115,7 +4157,7 @@ function anadirFila(){
   const ant = document.querySelector('#filas .fila-datos:last-child');
   const n = document.createElement('div'); n.className = 'carta fila-datos'; n.style.borderLeft = '4px solid var(--acento)';
   n.innerHTML = '<div style="display:flex;justify-content:space-between;font-weight:700"><span class="num"></span><button type="button" class="x" style="background:none;border:0;font-size:24px;color:var(--suave)">×</button></div>';
-  if(!campos.length) n.insertAdjacentHTML('beforeend', '<p class="nota">Este cierre no tiene campos para rellenar: todo es fijo.</p>');
+  if(!campos.length && !T.cajas.some(c => c.tipo === 'imagen')) n.insertAdjacentHTML('beforeend', '<p class="nota">Este cierre no tiene campos para rellenar: todo es fijo.</p>');
   campos.forEach(c => {
     const l = document.createElement('label'); l.textContent = c.nombre || 'Texto';
     let i;
@@ -4127,6 +4169,7 @@ function anadirFila(){
     else if(!ant && c.campo === 'texto') i.value = c.texto || '';
     n.append(l, i);
   });
+  anadirFotosFila(n, ant);
   n.querySelector('.x').onclick = () => { n.remove(); renumerar(); };
   $('filas').appendChild(n); renumerar();
 }
