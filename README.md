@@ -1,4 +1,6 @@
-# Cartel Express
+# plantiYA!
+
+*(antes Cartel Express)*
 
 Cartelería por proyectos y cierres de vídeos promocionales, manejable desde el móvil.
 
@@ -9,7 +11,7 @@ Cartelería por proyectos y cierres de vídeos promocionales, manejable desde el
 - **Guías** por formato: centro, tercios, márgenes, zonas que tapa Instagram, recorte 3:4 del perfil, zona segura 16:9 y sangrado A4.
 - **Editor táctil**: cajas de texto e imagen, fondo de color o foto, fuentes propias, ajuste automático del texto, borde, sombra, interlineado, espacio entre letras y palabras…
 - **Usar una pieza**: exportar PNG/JPG o añadirla a un vídeo (encima del final con el audio intacto, o añadida al final).
-- **Copia automática en Google Drive** (Mi unidad › Cartel Express › proyecto) si Google Drive para ordenador está instalado.
+- **Copia automática en Google Drive** (Mi unidad › plantiYA! › proyecto) si Google Drive para ordenador está instalado.
 - **Actualización desde la propia app** (⚙️ Ajustes → Buscar actualización).
 
 ## Instalar (Windows)

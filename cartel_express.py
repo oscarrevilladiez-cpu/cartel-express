@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-CARTEL EXPRESS  ·  cartelería + cierres de vídeo
+plantiYA!  ·  cartelería, animaciones y cierres de vídeo (antes Cartel Express)
 ------------------------------------------------
   · PROYECTOS: cada proyecto agrupa sus piezas (plantillas).
   · PIEZAS: 16:9, 9:16, Stories, Feed 4:5, Feed 1:1, A4 o tamaño personalizado.
@@ -38,7 +38,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.7.1"
+VERSION = "3.8.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -1353,7 +1353,7 @@ def carpeta_drive():
     base = Path(a["carpeta_drive"]) if a["carpeta_drive"].strip() else detectar_drive()
     if not base or not base.is_dir():
         return None
-    return base / "Cartel Express"
+    return base / "plantiYA!"
 
 
 def nombre_carpeta(txt):
@@ -1462,7 +1462,7 @@ def enviar_imagen(img, max_lado=None):
 
 
 def pagina(titulo, seccion, contenido):
-    return render_template_string(HTML_BASE, titulo=titulo, pagina=seccion, contenido=contenido)
+    return render_template_string(HTML_BASE, titulo=titulo, pagina=seccion, contenido=contenido, logo=LOGO_SVG)
 
 
 def nombre_salida(base, valores, pieza, ext):
@@ -1866,26 +1866,54 @@ def borrar(nombre):
     return redirect(url_for("archivos"))
 
 
-# ---------- app instalable (PWA) ----------
+# ---------- marca plantiYA! e instalación como app (PWA) ----------
+AZUL_MARCA, AMARILLO_MARCA = "#2347C6", "#F6B800"
+
+LOGO_SVG = """<svg class="logo" viewBox="22 36 320 86" role="img" aria-label="plantiYA!" fill="none" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+<g stroke="#2347C6"><circle cx="48" cy="78" r="18"/><path d="M30 60 V114 M80 44 V96"/><circle cx="110" cy="78" r="18"/>
+<path d="M128 60 V96 M142 96 V76 A16 16 0 0 1 174 76 V96 M190 48 V86 A10 10 0 0 0 200 96 H204 M182 64 H202 M216 66 V96"/></g>
+<g stroke="#F6B800"><path d="M230 60 V78 A16 16 0 0 0 262 78 V60 M262 78 V100 A14 14 0 0 1 248 114 H240"/><circle cx="292" cy="78" r="18"/>
+<path d="M310 60 V96 M328 44 V78"/></g>
+<circle cx="216" cy="50" r="5.5" fill="#F6B800" stroke="none"/><rect x="322" y="88" width="12" height="12" rx="2" fill="#F6B800" stroke="none"/></svg>"""
+
+
+def dibujar_ya(d, k, ox, oy, color_ya, color_ex):
+    """Dibuja "ya!" con trazo redondeado. k = escala; (ox, oy) = desplazamiento."""
+    w = 10 * k
+    P = lambda x, y: (ox + x * k, oy + y * k)
+
+    def linea(x0, y0, x1, y1, col):
+        d.line((P(x0, y0), P(x1, y1)), fill=col, width=int(round(w)))
+        for x, y in ((x0, y0), (x1, y1)):
+            cx, cy = P(x, y)
+            d.ellipse((cx - w / 2, cy - w / 2, cx + w / 2, cy + w / 2), fill=col)
+
+    def arco(cx, cy, r, a0, a1, col):
+        c = P(cx, cy)
+        R = r * k + w / 2
+        d.arc((c[0] - R, c[1] - R, c[0] + R, c[1] + R), a0, a1, fill=col, width=int(round(w)))
+
+    linea(230, 60, 230, 78, color_ya)
+    arco(246, 78, 16, 0, 180, color_ya)
+    linea(262, 60, 262, 100, color_ya)
+    arco(248, 100, 14, 0, 90, color_ya)
+    linea(248, 114, 240, 114, color_ya)
+    arco(292, 78, 18, 0, 360, color_ya)
+    linea(310, 60, 310, 96, color_ya)
+    linea(328, 44, 328, 78, color_ex)
+    x0, y0 = P(321, 87)
+    x1, y1 = P(335, 101)
+    d.rounded_rectangle((x0, y0, x1, y1), radius=2.5 * k, fill=color_ex)
+
+
 def dibujar_icono(lado, maskable=False):
-    """Icono de la app: cuadrado naranja con franja oscura (la marca de Cartel Express)."""
-    esc = 4
-    L = lado * esc
-    im = Image.new("RGBA", (L, L), (0, 0, 0, 0))
+    """Icono de la app: fondo azul, "ya" en blanco y "!" en amarillo."""
+    L = lado * 4
+    im = Image.new("RGBA", (L, L), rgb(AZUL_MARCA) + (255,))
     d = ImageDraw.Draw(im)
-    if maskable:
-        d.rectangle((0, 0, L, L), fill=(244, 241, 236, 255))
-        m = int(L * 0.22)
-    else:
-        m = int(L * 0.06)
-    caja = (m, m, L - m, L - m)
-    r = int((L - 2 * m) * 0.22)
-    d.rounded_rectangle(caja, radius=r, fill=(232, 85, 45, 255))
-    franja = Image.new("RGBA", (L, L), (0, 0, 0, 0))
-    ImageDraw.Draw(franja).rectangle((int(L - m - (L - 2 * m) * 0.36), 0, L, L), fill=(28, 27, 26, 255))
-    mascara = Image.new("L", (L, L), 0)
-    ImageDraw.Draw(mascara).rounded_rectangle(caja, radius=r, fill=255)
-    im.paste(franja, (0, 0), Image.composite(franja.getchannel("A"), Image.new("L", (L, L), 0), mascara))
+    ancho = L * (0.50 if maskable else 0.62)      # el icono "maskable" deja margen para el recorte de Android
+    k = ancho / 114
+    dibujar_ya(d, k, L / 2 - 280 * k, L / 2 - 79 * k, (255, 255, 255, 255), rgb(AMARILLO_MARCA) + (255,))
     return im.resize((lado, lado), Image.LANCZOS)
 
 
@@ -1913,10 +1941,10 @@ def icono_mask(lado):
 @app.get("/manifest.webmanifest")
 def manifest():
     return app.response_class(json.dumps({
-        "name": "Cartel Express", "short_name": "Cartel Express",
-        "description": "Cartelería y cierres de vídeo",
+        "name": "plantiYA!", "short_name": "plantiYA!",
+        "description": "Carteles, portadas, animaciones y cierres de vídeo a partir de plantillas",
         "start_url": "/", "scope": "/", "display": "standalone",
-        "background_color": "#F4F1EC", "theme_color": "#F4F1EC", "lang": "es",
+        "background_color": AZUL_MARCA, "theme_color": AZUL_MARCA, "lang": "es",
         "icons": [
             {"src": "/icono-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
             {"src": "/icono-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
@@ -1965,8 +1993,8 @@ def ajustes_probar_drive():
     try:
         destino.mkdir(parents=True, exist_ok=True)
         (destino / "LEEME.txt").write_text(
-            "Aquí guarda Cartel Express una copia de todo lo que generas, en una carpeta por proyecto.\n", "utf-8")
-        return redirect(url_for("ajustes", m=f"✅ Funciona. Mira en Drive la carpeta «Cartel Express»."))
+            "Aquí guarda plantiYA! una copia de todo lo que generas, en una carpeta por proyecto.\n", "utf-8")
+        return redirect(url_for("ajustes", m=f"✅ Funciona. Mira en Drive la carpeta «plantiYA!»."))
     except Exception as e:
         return redirect(url_for("ajustes", m=f"No se pudo escribir en Drive: {e}"))
 
@@ -2091,16 +2119,17 @@ HTML_BASE = r"""<!doctype html>
 <link rel="icon" href="/icono-192.png">
 <link rel="apple-touch-icon" href="/icono-192.png">
 <meta name="mobile-web-app-capable" content="yes">
-<title>{{ titulo }} · Cartel Express</title>
+<title>{{ titulo }} · plantiYA!</title>
 <style>
 :root{--fondo:#F4F1EC;--carta:#FFFFFF;--tinta:#1C1B1A;--suave:#77726B;--linea:#E3DED6;
-      --acento:#E8552D;--acento2:#FCE7DF;--ok:#2E8B57;--mal:#C0392B;--r:14px}
+      --acento:#2347C6;--acento2:#E4EAFB;--amarillo:#F6B800;--ok:#2E8B57;--mal:#C0392B;--r:14px}
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--fondo);color:var(--tinta);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 header{position:sticky;top:0;z-index:20;background:var(--fondo);border-bottom:1px solid var(--linea);
   display:flex;align-items:center;gap:10px;padding:10px 14px}
-.marca{font-weight:800;letter-spacing:-.02em;font-size:17px;display:flex;align-items:center;gap:8px;white-space:nowrap}
-@media(max-width:480px){.marca span{display:none} nav a{padding:7px 8px}}
+.marca{display:flex;align-items:center;text-decoration:none}
+.marca .logo{height:26px;width:auto;display:block}
+@media(max-width:480px){.marca .logo{height:19px} nav a{padding:7px 7px;font-size:13.5px} header{gap:6px}}
 .marca i{display:inline-block;width:20px;height:20px;border-radius:6px;background:var(--acento);box-shadow:inset -7px 0 0 var(--tinta)}
 nav{margin-left:auto;display:flex;gap:4px}
 nav a{color:var(--suave);text-decoration:none;padding:7px 10px;border-radius:999px;font-weight:600;font-size:14px}
@@ -2205,7 +2234,7 @@ function avisar(t){ const a=document.getElementById('aviso'); a.textContent=t; a
 </script>
 </head><body>
 <header>
-  <a class="marca" href="/" style="color:inherit;text-decoration:none"><i></i><span>Cartel Express</span></a>
+  <a class="marca" href="/" aria-label="plantiYA! — inicio">{{ logo|safe }}</a>
   <nav>
     <a href="/" class="{{ 'on' if pagina=='proyectos' }}">Proyectos</a>
     <a href="/archivos" class="{{ 'on' if pagina=='archivos' }}">Archivos</a>
@@ -2231,7 +2260,7 @@ HTML_PROYECTOS = r"""
 {% for pr in proyectos %}
   <a class="carta pieza" href="/p/{{ pr.id }}" style="color:inherit;text-decoration:none;margin:0">
     {% if pr.piezas %}<img src="/p/{{ pr.id }}/t/{{ pr.piezas[0].id }}/mini.png?v={{ pr.piezas[0].modificado|int }}" alt="">
-    {% else %}<img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">{% endif %}
+    {% else %}<img alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">{% endif %}
     <b style="display:block;margin-top:8px">{{ pr.nombre }}</b>
     <span class="nota">{{ pr.piezas|length }} pieza{{ '' if pr.piezas|length == 1 else 's' }}</span>
   </a>
@@ -3719,7 +3748,7 @@ HTML_AJUSTES = r"""
   <label class="check" style="margin-top:0"><input type="checkbox" name="drive_activo" {{ 'checked' if a.drive_activo }}>
     Guardar una copia de todo lo que genero en Google Drive</label>
   <p class="nota">Necesita <b>Google Drive para ordenador</b> instalado en el servidor. Se guarda en
-    <b>Mi unidad › Cartel Express › (nombre del proyecto)</b>.</p>
+    <b>Mi unidad › plantiYA! › (nombre del proyecto)</b>.</p>
   {% if detectada %}<p class="nota">✅ Drive encontrado en: <b>{{ detectada }}</b></p>
   {% else %}<p class="nota" style="color:var(--mal)">⚠️ No encuentro Google Drive en este ordenador.</p>{% endif %}
   <label>Carpeta de Drive (déjalo vacío para buscarla sola)</label>
@@ -3762,9 +3791,9 @@ HTML_AJUSTES = r"""
 
 HTML_REINICIANDO = r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cartel Express</title></head>
-<body style="font:17px system-ui;background:#F4F1EC;color:#1C1B1A;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center">
-<div><div style="font-size:40px">⏳</div><p><b>{{ texto }}</b></p><p id="e" style="color:#77726B">Espera unos segundos…</p></div>
+<title>plantiYA!</title></head>
+<body style="font:17px system-ui;background:#2347C6;color:#FFFFFF;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center">
+<div><img src="/icono-192.png" alt="" style="width:96px;height:96px;border-radius:22px"><p><b>{{ texto }}</b></p><p id="e" style="color:#CFD9FF">Espera unos segundos…</p></div>
 <script>
 let n = 0;
 async function mirar(){ n++;
@@ -3786,7 +3815,7 @@ if __name__ == "__main__":
     threading.Thread(target=limpiar_antiguos, daemon=True).start()
     threading.Thread(target=vigilar_actualizaciones, daemon=True).start()
     (BASE / "cartel_express.nuevo.py").unlink(missing_ok=True)
-    print(f"\n  CARTEL EXPRESS {VERSION} en marcha")
+    print(f"\n  plantiYA! {VERSION} en marcha")
     print(f"  En este ordenador:   http://localhost:{PUERTO}")
     print(f"  Desde el móvil:      http://IP-DE-TAILSCALE:{PUERTO}")
     drive = carpeta_drive()
