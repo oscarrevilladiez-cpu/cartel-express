@@ -40,7 +40,7 @@ from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageEnhance, ImageFil
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.14.0"
+VERSION = "3.15.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -253,7 +253,7 @@ def caja_defecto(tipo="texto"):
 ENUMS = {"tipo": ["texto", "imagen"], "campo": ["fijo", "texto", "fecha", "hora"],
          "alin_h": ["izquierda", "centro", "derecha"], "alin_v": ["arriba", "medio", "abajo"],
          "ajuste": ["contener", "cubrir"], "fmt_fecha": ["largo", "corto", "numerico"],
-         "forma": ["rect", "elipse", "linea", "triangulo", "estrella", "flecha", "bocadillo"]}
+         "forma": ["rect", "elipse", "linea", "triangulo", "estrella", "flecha", "bocadillo", "rombo", "hexagono", "corazon"]}
 
 
 def caja(tipo="texto", **datos):
@@ -860,7 +860,7 @@ def limpiar_caja(d):
     c["tam"] = min(60, max(0.3, c["tam"]))
     c["interlineado"] = min(4, max(0.5, c["interlineado"]))
     c["giro"] = ((c["giro"] + 180) % 360) - 180
-    if c["tipo"] == "imagen" and c["forma"] not in ("rect", "elipse"):
+    if c["tipo"] == "imagen" and c["forma"] == "linea":
         c["forma"] = "rect"
     c["anim"] = limpiar_anim(d.get("anim"))
     c["efectos"] = limpiar_efectos(d.get("efectos")) if c["tipo"] == "imagen" else []
@@ -1127,7 +1127,33 @@ def partes_forma(forma):
         return [("poli", [(0, 30), (60, 30), (60, 5), (100, 50), (60, 95), (60, 70), (0, 70)])]
     if forma == "bocadillo":
         return [("elipse", (0, 0, 100, 80)), ("poli", [(22, 66), (12, 100), (44, 76)])]
+    if forma == "rombo":
+        return [("poli", [(50, 0), (100, 50), (50, 100), (0, 50)])]
+    if forma == "hexagono":
+        return [("poli", [(25, 0), (75, 0), (100, 50), (75, 100), (25, 100), (0, 50)])]
+    if forma == "corazon":
+        pts = []
+        for i in range(48):
+            a = i * 2 * math.pi / 48
+            x = 16 * math.sin(a) ** 3
+            y = 13 * math.cos(a) - 5 * math.cos(2 * a) - 2 * math.cos(3 * a) - math.cos(4 * a)
+            pts.append(((x + 16) / 32 * 100, (11.9233 - y) / 28.9233 * 100))
+        return [("poli", pts)]
     return []
+
+
+def mascara_forma(rw, rh, forma, lx, ly, bw, bh):
+    """Máscara (L) con la forma dentro de la caja, con los bordes suaves."""
+    k = 2
+    m = Image.new("L", (rw * k, rh * k), 0)
+    d = ImageDraw.Draw(m)
+    P = lambda px, py: ((lx + bw * px / 100) * k, (ly + bh * py / 100) * k)
+    for tipo, datos in partes_forma(forma):
+        if tipo == "elipse":
+            d.ellipse((*P(datos[0], datos[1]), *P(datos[2], datos[3])), fill=255)
+        else:
+            d.polygon([P(px, py) for px, py in datos], fill=255)
+    return m.resize((rw, rh), Image.LANCZOS)
 
 
 def dibujar_forma(capa, forma, x, y, w, h, relleno, trazo, grosor):
@@ -1217,9 +1243,11 @@ def capa_de_caja(Wc, Hc, c, valores, ejemplo, revelar=None):
     # --- fondo de la caja (rectángulo, elipse o forma) ---
     color_relleno = rgb(c["relleno_color"]) + (int(255 * float(c["relleno_op"]) / 100),) if float(c["relleno_op"]) > 0 else None
     elipse_img = c["tipo"] == "imagen" and forma == "elipse"
+    mascara_img = c["tipo"] == "imagen" and forma_especial
+    grosor_forma = 2 * max(1, int(round(marco))) if marco > 0 else 0
     if forma_especial:
         dibujar_forma(capa, forma, lx, ly, bw, bh, color_relleno, rgb(c["marco_color"]) + (255,),
-                      2 * max(1, int(round(marco))) if marco > 0 else 0)
+                      0 if mascara_img else grosor_forma)
     else:
         if color_relleno:
             d = ImageDraw.Draw(capa)
@@ -1250,7 +1278,10 @@ def capa_de_caja(Wc, Hc, c, valores, ejemplo, revelar=None):
         im = aplicar_efectos(im, c.get("efectos"))
         cont = Image.new("RGBA", (rw, rh), (0, 0, 0, 0))
         cont.paste(im, (int(round(px)), int(round(py))))
-        if elipse_img:
+        if mascara_img:   # foto dentro de una forma (triángulo, estrella, corazón...)
+            m = mascara_forma(rw, rh, forma, lx, ly, bw, bh)
+            cont.putalpha(ImageChops.multiply(cont.getchannel("A"), m))
+        elif elipse_img:
             m = Image.new("L", (rw, rh), 0)
             ImageDraw.Draw(m).ellipse((lx + marco, ly + marco, lx + bw - marco, ly + bh - marco), fill=255)
             cont.putalpha(Image.composite(cont.getchannel("A"), Image.new("L", (rw, rh), 0), m))
@@ -1260,6 +1291,8 @@ def capa_de_caja(Wc, Hc, c, valores, ejemplo, revelar=None):
             a = cont.getchannel("A")
             cont.putalpha(Image.composite(a, Image.new("L", (rw, rh), 0), m))
         capa = Image.alpha_composite(capa, cont)
+    if mascara_img and grosor_forma:   # el contorno de la máscara va por encima de la foto
+        dibujar_forma(capa, forma, lx, ly, bw, bh, None, rgb(c["marco_color"]) + (255,), grosor_forma)
 
     # --- texto ---
     if maq:
@@ -4291,12 +4324,19 @@ body{overflow:hidden}
 #barra::-webkit-scrollbar{display:none}
 #barra button{flex:0 0 auto;min-width:62px;border:0;background:none;border-radius:10px;padding:5px 4px;display:flex;flex-direction:column;
   align-items:center;gap:1px;font:inherit;font-size:11.5px;font-weight:700;color:var(--tinta);cursor:pointer;white-space:nowrap}
-#barra button .ic{font-size:21px;line-height:1.15}
+#barra button .ico{width:23px;height:23px}
+.ico{width:20px;height:20px;display:block;flex:0 0 auto}
+.ib .ico{width:21px;height:21px}
+#flota button{display:inline-flex;align-items:center;justify-content:center}
+#flota .ico{width:19px;height:19px}
+.hcab b{display:flex;align-items:center;gap:8px}
+.hcab b .ico{width:19px;height:19px;color:var(--acento)}
+.rejilla button .ico{width:30px;height:30px}
 #barra button.on{background:var(--acento2);color:var(--acento)}
 #barra .sep{flex:0 0 1px;background:var(--linea);margin:8px 3px}
 .rejilla{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:8px}
 .rejilla button{display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 2px;border:1px solid var(--linea);border-radius:10px;background:var(--campo);font:inherit;font-size:11.5px;cursor:pointer;color:var(--tinta)}
-.rejilla button span{font-size:24px;line-height:1.1}
+
 .rejilla button.on{border-color:var(--acento);background:var(--acento2);color:var(--acento)}
 .fuentes{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;margin-top:10px}
 .fuentes button{padding:10px 8px;border:1px solid var(--linea);border-radius:10px;background:var(--campo);font-size:17px;cursor:pointer;color:var(--tinta);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -4316,12 +4356,12 @@ body{overflow:hidden}
 
 <div id="ed">
   <div id="edTop">
-    <a class="ib" href="/p/{{ pr.id }}" title="Volver al proyecto">←</a>
+    <a class="ib" href="/p/{{ pr.id }}" title="Volver al proyecto" data-ico="volver"></a>
     <input type="text" id="nombre" placeholder="Nombre de la pieza">
-    <button class="ib" type="button" onclick="deshacer()" title="Deshacer">↶</button>
-    <button class="ib" type="button" onclick="rehacer()" title="Rehacer">↷</button>
-    <button class="ib g" type="button" onclick="guardar()" title="Guardar">💾</button>
-    <button class="ib u" type="button" onclick="guardar(true)" title="Guardar y usar">Usar ▶</button>
+    <button class="ib" type="button" onclick="deshacer()" title="Deshacer" data-ico="deshacer"></button>
+    <button class="ib" type="button" onclick="rehacer()" title="Rehacer" data-ico="rehacer"></button>
+    <button class="ib g" type="button" onclick="guardar()" title="Guardar" data-ico="guardar"></button>
+    <button class="ib u" type="button" onclick="guardar(true)" title="Guardar y usar">Usar</button>
   </div>
   <div id="zona">
     <div id="esc" class="editando">
@@ -4330,11 +4370,11 @@ body{overflow:hidden}
       <div class="guia" id="guiaV"></div><div class="guia" id="guiaH"></div>
     </div>
     <div id="flota">
-      <button type="button" onclick="duplicarSel()" title="Duplicar">⧉</button>
-      <button type="button" onclick="capaSel('subir')" title="Subir una capa">⬆</button>
-      <button type="button" onclick="capaSel('bajar')" title="Bajar una capa">⬇</button>
-      <button type="button" onclick="borrarSel()" title="Borrar" style="color:var(--mal)">🗑</button>
-      <button type="button" onclick="elegir(null)" title="Soltar">✕</button>
+      <button type="button" onclick="duplicarSel()" title="Duplicar" data-ico="duplicar"></button>
+      <button type="button" onclick="capaSel('subir')" title="Subir una capa" data-ico="subir"></button>
+      <button type="button" onclick="capaSel('bajar')" title="Bajar una capa" data-ico="bajar"></button>
+      <button type="button" onclick="borrarSel()" title="Borrar" style="color:var(--mal)" data-ico="borrar"></button>
+      <button type="button" onclick="elegir(null)" title="Soltar" data-ico="cerrar"></button>
     </div>
   </div>
   {% if t.tipo in ('animacion', 'cierre') %}
@@ -4342,11 +4382,11 @@ body{overflow:hidden}
     <button type="button" id="bPlay" onclick="reproducir()">▶</button>
     <input type="range" id="barraT" min="0" step="0.01" value="0">
     <span id="tiempoT">0,0 s</span>
-    <button class="ib" type="button" onclick="abrir('tiempo')" title="Línea de tiempo">🎞</button>
+    <button class="ib" type="button" onclick="abrir('tiempo')" title="Línea de tiempo" data-ico="pistas"></button>
   </div>
   <audio id="audioPrevia" preload="auto"></audio>
   {% endif %}
-  <div id="hoja"><div class="hcab"><b id="hojaTit"></b><button class="ib" type="button" onclick="cerrarHoja()" title="Cerrar">✓</button></div><div id="panel"></div></div>
+  <div id="hoja"><div class="hcab"><b id="hojaTit"></b><button class="ib" type="button" onclick="cerrarHoja()" title="Cerrar" data-ico="ok"></button></div><div id="panel"></div></div>
   <div id="barra"></div>
 </div>
 <div id="realModal" onclick="this.style.display='none'"><img id="real" alt=""><p>Así queda de verdad · toca para cerrar</p></div>
@@ -4477,7 +4517,19 @@ function partesForma(f){
     p.push([50 + r * Math.cos(a), 50 + r * Math.sin(a)]); } return [{p}]; }
   if(f === 'flecha') return [{p: [[0, 30], [60, 30], [60, 5], [100, 50], [60, 95], [60, 70], [0, 70]]}];
   if(f === 'bocadillo') return [{e: [0, 0, 100, 80]}, {p: [[22, 66], [12, 100], [44, 76]]}];
+  if(f === 'rombo') return [{p: [[50, 0], [100, 50], [50, 100], [0, 50]]}];
+  if(f === 'hexagono') return [{p: [[25, 0], [75, 0], [100, 50], [75, 100], [25, 100], [0, 50]]}];
+  if(f === 'corazon'){ const p = []; for(let i = 0; i < 48; i++){ const a = i * 2 * Math.PI / 48;
+    const x = 16 * Math.sin(a) ** 3, y = 13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a);
+    p.push([(x + 16) / 32 * 100, (11.9233 - y) / 28.9233 * 100]); } return [{p}]; }
   return [];
+}
+/* Recorte (máscara) de una foto con la forma: clipPath de SVG en coordenadas 0-1 de la caja */
+function clipForma(id, forma){
+  const partes = partesForma(forma).map(q => q.e
+    ? `<ellipse cx="${(q.e[0] + q.e[2]) / 200}" cy="${(q.e[1] + q.e[3]) / 200}" rx="${(q.e[2] - q.e[0]) / 200}" ry="${(q.e[3] - q.e[1]) / 200}"/>`
+    : `<polygon points="${q.p.map(([x, y]) => (x / 100) + ',' + (y / 100)).join(' ')}"/>`).join('');
+  return `<svg width="0" height="0" style="position:absolute"><clipPath id="${id}" clipPathUnits="objectBoundingBox">${partes}</clipPath></svg>`;
 }
 function svgForma(c, bs){
   const relleno = c.relleno_op > 0 ? rgba(c.relleno_color, c.relleno_op / 100) : null;
@@ -4673,9 +4725,14 @@ function dibujar(){
     d.style.padding = (c.margen * bs / 100) + 'px';
     d.style.borderRadius = (c.radio * bs / 100) + 'px';
     const especial = c.tipo === 'texto' && c.forma && c.forma !== 'rect' && c.forma !== 'linea';
+    const mascara = c.tipo === 'imagen' && c.forma && !['rect', 'elipse', 'linea'].includes(c.forma);
     const elipseImg = c.tipo === 'imagen' && c.forma === 'elipse';
-    d.style.background = !especial && c.relleno_op > 0 ? rgba(c.relleno_color, c.relleno_op / 100) : 'transparent';
-    d.style.border = !especial && c.marco > 0 ? `${Math.max(1, c.marco * bs / 100)}px solid ${c.marco_color}` : 'none';
+    d.style.background = !especial && !mascara && c.relleno_op > 0 ? rgba(c.relleno_color, c.relleno_op / 100) : 'transparent';
+    d.style.border = !especial && !mascara && c.marco > 0 ? `${Math.max(1, c.marco * bs / 100)}px solid ${c.marco_color}` : 'none';
+    if(mascara){
+      d.insertAdjacentHTML('afterbegin', svgForma(Object.assign({}, c, {marco: 0}), bs) + clipForma('cp_' + c.id, c.forma));
+      if(c.marco > 0){ d.insertAdjacentHTML('beforeend', svgForma(Object.assign({}, c, {relleno_op: 0}), bs)); d.lastElementChild.style.zIndex = 2; }
+    }
     if(elipseImg) d.style.borderRadius = '50%';
     if(especial) d.insertAdjacentHTML('afterbegin', svgForma(c, bs));
     d.style.transform = c.giro ? `rotate(${c.giro}deg)` : '';
@@ -4688,7 +4745,9 @@ function dibujar(){
       if(c.imagen){ d.style.overflow = 'hidden'; const im = new Image(); im.src = urlFoto(c.imagen, c.efectos); im.draggable = false;
         im.style.objectFit = c.ajuste === 'cubrir' ? 'cover' : 'contain';
         im.style.objectPosition = `${{izquierda:'left',centro:'center',derecha:'right'}[c.alin_h]} ${{arriba:'top',medio:'center',abajo:'bottom'}[c.alin_v]}`;
-        d.appendChild(im); }
+        if(mascara){ d.style.overflow = 'visible'; im.style.clipPath = `url(#cp_${c.id})`; im.style.position = 'relative'; im.style.zIndex = 1; }
+        const ultimo = d.querySelector('svg.fm:last-of-type');
+        if(mascara && c.marco > 0 && ultimo) d.insertBefore(im, ultimo); else d.appendChild(im); }
       else if(!forma) d.classList.add('vacia');
     } else {
       const tx = document.createElement('div'); tx.className = 'tx'; tx.textContent = textoCaja(c);
@@ -4832,23 +4891,73 @@ function enlazar(pn, obj, reconstruir = []){
   });
 }
 
+/* Iconos sobrios de línea (24×24, trazo del color del texto) */
+const ICO = {
+  texto: '<path d="M5 7V5h14v2M12 5v14M9 19h6"/>',
+  imagen: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-9 9"/>',
+  forma: '<rect x="3" y="11" width="9" height="9" rx="1"/><circle cx="16" cy="8" r="5"/>',
+  fondo: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12l9-9M3 20L20 3M11 21l10-10"/>',
+  efectos: '<path d="M10 3l1.6 4.4L16 9l-4.4 1.6L10 15l-1.6-4.4L4 9l4.4-1.6z"/><path d="M18 14l.8 2.2L21 17l-2.2.8L18 20l-.8-2.2L15 17l2.2-.8z"/>',
+  cierre: '<path d="M5 21V4M5 4h12l-2.5 4L17 12H5"/>',
+  prueba: '<rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3z"/>',
+  estilos: '<path d="M4 20L16 8M14 6l4 4"/><path d="M19 3v3M17.5 4.5h3M7 4v2M6 5h2"/>',
+  musica: '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
+  tiempo: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  capas: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
+  guias: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/>',
+  real: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  editar: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
+  fuente: '<path d="M3 19L8 5h1.5l5 14M5 14h8"/><circle cx="18" cy="16" r="3"/><path d="M21 13v6"/>',
+  tam: '<path d="M3 7V5h10v2M8 5v14M6 19h4M14 12v-1h7v1M17.5 11v8M16 19h3"/>',
+  color: '<path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>',
+  formato: '<path d="M4 6h16M7 10h10M4 14h16M7 18h10"/>',
+  contorno: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9h6M12 9v7"/>',
+  sombra: '<circle cx="10" cy="10" r="6"/><path d="M9.5 18.5A7 7 0 0 0 18.5 9.5"/>',
+  caja: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h10M7 14h6"/>',
+  pos: '<path d="M12 3v18M3 12h18M12 3l-2.5 2.5M12 3l2.5 2.5M12 21l-2.5-2.5M12 21l2.5-2.5M3 12l2.5-2.5M3 12l2.5 2.5M21 12l-2.5-2.5M21 12l-2.5 2.5"/>',
+  anim: '<circle cx="12" cy="12" r="9"/><path d="M10 8.5l5 3.5-5 3.5z"/>',
+  relleno: '<path d="M5 11l6.5-6.5L18 11l-6.5 6.5z"/><path d="M19.5 15s2 2.2 2 3.4a2 2 0 0 1-4 0c0-1.2 2-3.4 2-3.4z"/>',
+  marco: '<rect x="3" y="3" width="18" height="18" rx="2"/><rect x="8" y="8" width="8" height="8" rx="1"/>',
+  ajuste: '<path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M2 6h14a2 2 0 0 1 2 2v14"/>',
+  opac: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>',
+  mascara: '<circle cx="12" cy="12" r="9"/><path d="M12 7l4.5 8h-9z"/>',
+  volver: '<path d="M15 18l-6-6 6-6"/>',
+  deshacer: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+  rehacer: '<path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>',
+  guardar: '<path d="M5 3h11l3 3v15H5z"/><path d="M8 3v5h7V3M8 21v-7h8v7"/>',
+  ok: '<path d="M5 12l5 5L20 7"/>',
+  duplicar: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  subir: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  bajar: '<path d="M12 5v14M6 13l6 6 6-6"/>',
+  borrar: '<path d="M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3"/>',
+  cerrar: '<path d="M6 6l12 12M18 6L6 18"/>',
+  pistas: '<path d="M4 6h10M4 12h16M4 18h7"/><circle cx="17" cy="6" r="2"/><circle cx="14" cy="18" r="2"/>',
+};
+const ico = (n, cl = '') => `<svg class="ico ${cl}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICO[n] || ''}</svg>`;
+/* Dibujo pequeño de una forma (para elegir formas y máscaras) */
+function miniForma(f){
+  const partes = f === 'rect' ? [{p: [[8, 18], [92, 18], [92, 82], [8, 82]]}] : f === 'linea' ? [{p: [[5, 50], [95, 50]]}] : partesForma(f);
+  return `<svg class="ico" viewBox="-6 -6 112 112" fill="none" stroke="currentColor" stroke-width="7" stroke-linejoin="round" aria-hidden="true">` +
+    partes.map(q => q.e ? `<ellipse cx="${(q.e[0] + q.e[2]) / 2}" cy="${(q.e[1] + q.e[3]) / 2}" rx="${(q.e[2] - q.e[0]) / 2}" ry="${(q.e[3] - q.e[1]) / 2}"/>`
+                          : `<polyline points="${q.p.concat(q.p.length > 2 ? [q.p[0]] : []).map(x => x.join(',')).join(' ')}"/>`).join('') + `</svg>`;
+}
 /* ================= HERRAMIENTAS (barra de abajo) Y HOJA DE AJUSTES ================= */
 let herr = null, _ctxBarra = '', _herrHoja = null;
 const esFormaCaja = c => c.tipo === 'texto' && ((c.forma && c.forma !== 'rect') || (c.relleno_op > 0 && c.campo === 'fijo' && !(c.texto || '').trim()));
 function contexto(){ const c = T.cajas.find(x => x.id === sel); return !c ? 'fondo' : c.tipo === 'imagen' ? 'imagen' : esFormaCaja(c) ? 'forma' : 'texto'; }
 function listaHerr(ctx){
-  const anim = ES_ANIM ? [['anim', '🎬', 'Animación']] : [];
-  if(ctx === 'fondo') return [['+texto', '🔤', 'Texto'], ['+imagen', '🖼️', 'Imagen'], ['formas', '⬛', 'Forma'], '|', ['fondo', '🎨', 'Fondo'],
-    ...(T.fondo.tipo === 'imagen' ? [['fxfondo', '✨', 'Efectos']] : []),
-    ...(ES_CIERRE ? [['cierre', '🔚', 'Cierre']] : []), ...(ES_PORTADA ? [['prueba', '📸', 'Prueba']] : []),
-    ...(ES_ANIM ? [['estilos', '🪄', 'Estilos'], ['musica', '🎵', 'Música'], ['tiempo', '⏱️', 'Tiempo']] : []),
-    '|', ['capas', '🗂️', 'Capas'], ['guias', '📐', 'Guías'], ['real', '👁️', 'Ver real']];
-  if(ctx === 'texto') return [['texto', '✏️', 'Texto'], ['fuente', '🔤', 'Fuente'], ['tam', '🔠', 'Tamaño'], ['color', '🎨', 'Color'], ['formato', '☰', 'Formato'],
-    ['borde', '🖍️', 'Contorno'], ['sombra', '🌑', 'Sombra'], ['caja', '⬛', 'Caja'], ['pos', '📍', 'Posición'], ...anim];
-  if(ctx === 'forma') return [['forma', '⬛', 'Forma'], ['relleno', '🎨', 'Relleno'], ['marco', '🔲', 'Contorno'], ['sombra', '🌑', 'Sombra'], ['pos', '📍', 'Posición'],
-    ...anim, '|', ['texto', '✏️', 'Texto dentro'], ['fuente', '🔤', 'Fuente'], ['tam', '🔠', 'Tamaño'], ['color', '🖌️', 'Color texto'], ['formato', '☰', 'Formato']];
-  return [['imagen', '🖼️', 'Imagen'], ['ajuste', '✂️', 'Ajuste'], ['efectos', '✨', 'Efectos'], ['opac', '🌗', 'Opacidad'], ['marco', '🔲', 'Marco'],
-    ['sombra', '🌑', 'Sombra'], ['pos', '📍', 'Posición'], ...anim];
+  const anim = ES_ANIM ? [['anim', 'anim', 'Animación']] : [];
+  if(ctx === 'fondo') return [['+texto', 'texto', 'Texto'], ['+imagen', 'imagen', 'Imagen'], ['formas', 'forma', 'Forma'], '|', ['fondo', 'fondo', 'Fondo'],
+    ...(T.fondo.tipo === 'imagen' ? [['fxfondo', 'efectos', 'Efectos']] : []),
+    ...(ES_CIERRE ? [['cierre', 'cierre', 'Cierre']] : []), ...(ES_PORTADA ? [['prueba', 'prueba', 'Prueba']] : []),
+    ...(ES_ANIM ? [['estilos', 'estilos', 'Estilos'], ['musica', 'musica', 'Música'], ['tiempo', 'tiempo', 'Tiempo']] : []),
+    '|', ['capas', 'capas', 'Capas'], ['guias', 'guias', 'Guías'], ['real', 'real', 'Ver real']];
+  if(ctx === 'texto') return [['texto', 'editar', 'Texto'], ['fuente', 'fuente', 'Fuente'], ['tam', 'tam', 'Tamaño'], ['color', 'color', 'Color'], ['formato', 'formato', 'Formato'],
+    ['borde', 'contorno', 'Contorno'], ['sombra', 'sombra', 'Sombra'], ['caja', 'caja', 'Caja'], ['pos', 'pos', 'Posición'], ...anim];
+  if(ctx === 'forma') return [['forma', 'forma', 'Forma'], ['relleno', 'relleno', 'Relleno'], ['marco', 'marco', 'Contorno'], ['sombra', 'sombra', 'Sombra'], ['pos', 'pos', 'Posición'],
+    ...anim, '|', ['texto', 'editar', 'Texto dentro'], ['fuente', 'fuente', 'Fuente'], ['tam', 'tam', 'Tamaño'], ['color', 'color', 'Color texto'], ['formato', 'formato', 'Formato']];
+  return [['imagen', 'imagen', 'Imagen'], ['mascara', 'mascara', 'Máscara'], ['ajuste', 'ajuste', 'Ajuste'], ['efectos', 'efectos', 'Efectos'], ['opac', 'opac', 'Opacidad'],
+    ['marco', 'marco', 'Contorno'], ['sombra', 'sombra', 'Sombra'], ['pos', 'pos', 'Posición'], ...anim];
 }
 const ACCIONES = {'+texto': () => anadir('texto'), '+imagen': () => anadir('imagen'), guias: () => { alternarGuias(); pintarBarra(); }, real: () => verReal()};
 function abrir(id){
@@ -4860,7 +4969,7 @@ function pintarPanel(){ pintarBarra(); pintarHoja(); }
 function pintarBarra(){
   const b = $('barra'), ctx = contexto(), x = ctx === _ctxBarra ? b.scrollLeft : 0;
   b.innerHTML = listaHerr(ctx).map(h => h === '|' ? '<span class="sep"></span>' :
-    `<button type="button" data-h="${h[0]}" class="${herr === h[0] || (h[0] === 'guias' && verGuias) ? 'on' : ''}"><span class="ic">${h[1]}</span>${h[2]}</button>`).join('');
+    `<button type="button" data-h="${h[0]}" class="${herr === h[0] || (h[0] === 'guias' && verGuias) ? 'on' : ''}">${ico(h[1])}<span>${h[2]}</span></button>`).join('');
   b.querySelectorAll('[data-h]').forEach(x => x.onclick = () => abrir(x.dataset.h));
   b.scrollLeft = x; _ctxBarra = ctx;
 }
@@ -4869,7 +4978,7 @@ function pintarHoja(){
   const def = listaHerr(contexto()).find(x => x !== '|' && x[0] === herr);
   if(!herr || !def || !HOJAS[herr]){ herr = null; _herrHoja = null; hoja.classList.remove('abierta'); pn.innerHTML = ''; return; }
   const mismo = _herrHoja === herr + (c ? c.id : ''), sc = pn.scrollTop;
-  hoja.classList.add('abierta'); $('hojaTit').textContent = def[1] + ' ' + def[2];
+  hoja.classList.add('abierta'); $('hojaTit').innerHTML = ico(def[1]) + def[2];
   HOJAS[herr](pn, c);
   pn.querySelectorAll('[data-tg]').forEach(b => { const k = b.dataset.tg; b.classList.toggle('on', !!c[k]);
     b.onclick = () => { antes(); c[k] = !c[k]; despues(); pintarPanel(); dibujar(); }; });
@@ -4898,10 +5007,11 @@ function capaSel(dir){ const c = T.cajas.find(x => x.id === sel); if(!c) return;
   avisar({frente: 'Al frente', fondo: 'Al fondo', subir: 'Una capa arriba', bajar: 'Una capa abajo'}[dir]); }
 
 /* --- piezas reutilizables de las hojas --- */
-const OPS_FORMA_TXT = [['rect', '▭', 'Rectángulo'], ['elipse', '⬭', 'Círculo'], ['linea', '─', 'Línea'], ['triangulo', '△', 'Triángulo'],
-  ['estrella', '☆', 'Estrella'], ['flecha', '➜', 'Flecha'], ['bocadillo', '💬', 'Bocadillo']];
-const rejillaFormas = (ops, actual) => `<div class="rejilla">` + ops.map(([k, ic, n]) =>
-  `<button type="button" data-f="${k}" class="${actual === k ? 'on' : ''}"><span>${ic}</span>${n}</button>`).join('') + `</div>`;
+const OPS_FORMA_TXT = [['rect', 'Rectángulo'], ['elipse', 'Círculo'], ['linea', 'Línea'], ['triangulo', 'Triángulo'], ['rombo', 'Rombo'],
+  ['hexagono', 'Hexágono'], ['estrella', 'Estrella'], ['corazon', 'Corazón'], ['flecha', 'Flecha'], ['bocadillo', 'Bocadillo']];
+const OPS_MASCARA = OPS_FORMA_TXT.filter(([k]) => k !== 'linea');
+const rejillaFormas = (ops, actual) => `<div class="rejilla">` + ops.map(([k, n]) =>
+  `<button type="button" data-f="${k}" class="${actual === k ? 'on' : ''}">${miniForma(k)}${n}</button>`).join('') + `</div>`;
 const capasHTML = () => `<label>Capa</label><div class="acciones" style="margin-top:0">
   <button class="btn mini borde" type="button" data-capa="frente">⤒ Al frente</button><button class="btn mini borde" type="button" data-capa="subir">↑ Subir</button>
   <button class="btn mini borde" type="button" data-capa="bajar">↓ Bajar</button><button class="btn mini borde" type="button" data-capa="fondo">⤓ Al fondo</button></div>`;
@@ -4988,14 +5098,24 @@ const HOJAS = {
   },
   ajuste(pn, c){
     pn.innerHTML = `<label>Cómo encaja</label>` + segHTML('ajuste', [['contener', 'Entera'], ['cubrir', 'Rellenar caja']]) +
-      `<label>Recorte</label>` + segHTML('forma', [['rect', '▭ Rectángulo'], ['elipse', '⬭ Círculo']]) +
       `<label>Colocación dentro de la caja</label>` + segHTML('alin_h', [['izquierda', '⬅'], ['centro', '↔'], ['derecha', '➡']]) +
       `<div style="height:6px"></div>` + segHTML('alin_v', [['arriba', '⬆'], ['medio', '↕'], ['abajo', '⬇']]);
     enlazar(pn, c);
   },
+  mascara(pn, c){
+    pn.innerHTML = `<p class="nota" style="margin-top:0">La foto se ve dentro de la forma que elijas. Para que la llene entera, en <b>Ajuste</b> usa «Rellenar caja». Con <b>Contorno</b> le pones borde.</p>` +
+      rejillaFormas(OPS_MASCARA, c.forma || 'rect') +
+      `<p class="nota">Para un círculo perfecto, haz la caja igual de ancha que de alta (o usa el botón de abajo).</p>
+       <div class="acciones"><button class="btn mini borde" type="button" id="cuadrar">Hacer la caja cuadrada</button></div>`;
+    pn.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { antes(); c.forma = b.dataset.f; if(c.forma !== 'rect') c.ajuste = 'cubrir';
+      despues(); dibujar(); pintarHoja(); });
+    $('cuadrar').onclick = () => { antes(); const lado = Math.min(c.w * T.ancho, c.h * T.alto);
+      const cx = c.x + c.w / 2, cy = c.y + c.h / 2; c.w = r1(lado / T.ancho * 100); c.h = r1(lado / T.alto * 100);
+      c.x = r1(cx - c.w / 2); c.y = r1(cy - c.h / 2); despues(); dibujar(); };
+  },
   efectos(pn, c){
     if(!c.imagen){ pn.innerHTML = `<p class="nota">Primero elige una imagen (botón 🖼️ Imagen).</p>`; return; }
-    pn.innerHTML = efectosHTML(c).replace('<div class="bloque">', '<div>'); enlazarEfectos(pn, c);
+    pn.innerHTML = efectosHTML(c).replace('<div class="bloque">', '<div>').replace('<b>✨ Efectos de la foto</b>', ''); enlazarEfectos(pn, c);
   },
   opac(pn, c){ pn.innerHTML = campoHTML({k: 'opacidad', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'}); enlazar(pn, c); },
   /* ---------- común a las cajas ---------- */
@@ -5044,7 +5164,7 @@ const HOJAS = {
   },
   fondo(pn){ panelFondo(pn); },
   fxfondo(pn){
-    pn.innerHTML = efectosHTML(T.fondo).replace('<div class="bloque">', '<div>') + (ES_ANIM && (T.fondo.fotos || []).length > 1 ? '<p class="nota">Se aplican a todas las fotos del fondo.</p>' : '');
+    pn.innerHTML = efectosHTML(T.fondo).replace('<div class="bloque">', '<div>').replace('<b>✨ Efectos de la foto</b>', '') + (ES_ANIM && (T.fondo.fotos || []).length > 1 ? '<p class="nota">Se aplican a todas las fotos del fondo.</p>' : '');
     enlazarEfectos(pn, T.fondo);
   },
   cierre(pn){ panelCierre(pn); },
@@ -5230,11 +5350,11 @@ function anadir(tipo, formaElegida){
     const cuadrado = w => Math.round(w * T.ancho / T.alto * 10) / 10;   // mismo ancho y alto en píxeles
     const f = c.forma;
     if(f === 'linea'){ c.w = 60; c.h = Math.max(0.4, Math.round(0.6 * Math.min(T.ancho, T.alto) / T.alto * 10) / 10); c.relleno_color = '#FFFFFF'; }
-    else if(['elipse', 'triangulo', 'estrella'].includes(f)){ c.w = 30; c.h = cuadrado(30); c.x = 35; }
+    else if(['elipse', 'triangulo', 'estrella', 'rombo', 'hexagono', 'corazon'].includes(f)){ c.w = 30; c.h = cuadrado(30); c.x = 35; }
     else if(f === 'flecha'){ c.w = 40; c.h = cuadrado(20); c.x = 30; }
     else if(f === 'bocadillo'){ c.w = 60; c.h = cuadrado(40); c.x = 20; c.relleno_color = '#FFFFFF'; c.marco = 0.6; c.marco_color = '#000000';
       c.texto = '¡Texto!'; c.color = '#000000'; c.margen = 4; c.alin_v = 'arriba'; c.nombre = 'Bocadillo'; }
-    if(f !== 'rect') c.nombre = c.nombre === 'Forma' ? ({elipse: 'Círculo', linea: 'Línea', triangulo: 'Triángulo', estrella: 'Estrella', flecha: 'Flecha'}[f] || 'Forma') : c.nombre;
+    if(f !== 'rect') c.nombre = c.nombre === 'Forma' ? ({elipse: 'Círculo', linea: 'Línea', triangulo: 'Triángulo', estrella: 'Estrella', flecha: 'Flecha', rombo: 'Rombo', hexagono: 'Hexágono', corazon: 'Corazón'}[f] || 'Forma') : c.nombre;
   }
   T.cajas.push(c); despues(); herr = esForma ? null : tipo === 'imagen' ? 'imagen' : 'texto'; elegir(c.id);
   if(tipo === 'texto' && !esForma){ const ta = $('panel').querySelector('textarea'); if(ta){ ta.focus(); ta.select(); } }
@@ -5316,6 +5436,7 @@ if(ES_ANIM){
   b.oninput = () => { const v = parseFloat(b.value); parar(); tiempo = v; aplicarTiempo(); };
   tiempo = Math.min(T.duracion - 0.01, Math.max(0, ...T.cajas.map(c => +c.anim.entra + Math.max(+c.anim.ent_dur, c.anim.texto && c.anim.texto !== 'no' ? +c.anim.texto_dur : 0))) + 0.05);
 }
+document.querySelectorAll('[data-ico]').forEach(b => b.innerHTML = ico(b.dataset.ico) + b.innerHTML);
 dibujar(); pintarPanel();
 if(window.ResizeObserver) new ResizeObserver(() => pedirDibujo()).observe($('zona'));
 {% endraw %}</script>
