@@ -21,6 +21,8 @@ import json
 import math
 import os
 import queue
+import random
+import hashlib
 import re
 import shutil
 import subprocess
@@ -33,12 +35,12 @@ from pathlib import Path
 
 from flask import (Flask, abort, jsonify, redirect, render_template_string,
                    request, send_file, send_from_directory, url_for)
-from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageMath, ImageOps
 
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.11.0"
+VERSION = "3.12.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -324,7 +326,7 @@ def fondo_defecto(tipo_pieza="cartel"):
             "color2": "#E8552D", "color3": "", "angulo": 180,
             "opacidad": 0 if tipo_pieza == "portada" else 100,
             "imagen": "", "oscurecer": 35, "desenfoque": 0, "kenburns": "acercar", "mov": False,
-            "fotos": [], "intensidad": "suave"}
+            "fotos": [], "intensidad": "suave", "efectos": []}
 
 
 def pieza_nueva(formato="v916", ancho=None, alto=None, nombre=None, tipo="cartel"):
@@ -361,6 +363,7 @@ def normalizar_pieza(p):
         p.setdefault(k, v)
     for c in p.get("cajas", []):
         c["anim"] = limpiar_anim(c.get("anim"))
+        c.setdefault("efectos", [])
     return p
 
 
@@ -402,6 +405,7 @@ def limpiar_caja(d):
     if c["tipo"] == "imagen" and c["forma"] not in ("rect", "elipse"):
         c["forma"] = "rect"
     c["anim"] = limpiar_anim(d.get("anim"))
+    c["efectos"] = limpiar_efectos(d.get("efectos")) if c["tipo"] == "imagen" else []
     return c
 
 
@@ -445,7 +449,8 @@ def limpiar_pieza(d, previa=None):
                   "kenburns": fd.get("kenburns") if fd.get("kenburns") in KENBURNS else "no",
                   "mov": bool(fd.get("mov")),
                   "intensidad": fd.get("intensidad") if fd.get("intensidad") in INTENSIDAD_KB else "medio",
-                  "fotos": limpiar_fotos(fd.get("fotos")) if p.get("tipo") in TIPOS_ANIMADOS else []}
+                  "fotos": limpiar_fotos(fd.get("fotos")) if p.get("tipo") in TIPOS_ANIMADOS else [],
+                  "efectos": limpiar_efectos(fd.get("efectos"))}
     fo = p["fondo"]
     if fo["fotos"]:
         fo["imagen"], fo["kenburns"] = fo["fotos"][0]["imagen"], fo["fotos"][0]["kb"]
@@ -784,6 +789,7 @@ def capa_de_caja(Wc, Hc, c, valores, ejemplo, revelar=None):
             esc = min(cw / im.width, ch / im.height)
             im = im.resize((max(1, int(im.width * esc)), max(1, int(im.height * esc))), Image.LANCZOS)
             px, py = lx + pad + (cw - im.width) * ax, ly + pad + (ch - im.height) * ay
+        im = aplicar_efectos(im, c.get("efectos"))
         cont = Image.new("RGBA", (rw, rh), (0, 0, 0, 0))
         cont.paste(im, (int(round(px)), int(round(py))))
         if elipse_img:
@@ -894,13 +900,362 @@ def fondo_color_o_degradado(fo, Wc, Hc, angulo=None):
     return Image.new("RGBA", (Wc, Hc), rgb(fo["color"], "#141414") + (alfa,))
 
 
-def imagen_de_fondo(fo, Wc, Hc, factor=1.0):
-    """Foto de fondo ya recortada, desenfocada y oscurecida (más grande si factor > 1, para el Ken Burns)."""
+# ============================================================
+#  EFECTOS DE FOTO (cómic, película antigua, dibujo...)
+# ============================================================
+# Cada efecto: nombre interno -> (etiqueta, familia, colores que usa, ¿se mueve en vídeo?)
+EFECTOS_FOTO = {
+    "bn": ("Blanco y negro", "color", 0, False),
+    "bn_contraste": ("B/N con mucho contraste", "color", 0, False),
+    "sepia": ("Sepia", "color", 0, False),
+    "duotono": ("Duotono (dos colores)", "color", 2, False),
+    "virado": ("Virado a un color", "color", 1, False),
+    "saturar": ("Colores vivos", "color", 0, False),
+    "desaturar": ("Desaturado suave", "color", 0, False),
+    "negativo": ("Negativo", "color", 0, False),
+    "punteado": ("Punteado de cómic", "comic", 2, False),
+    "lineas": ("Trama de líneas (grabado)", "comic", 2, False),
+    "comic": ("Cómic (colores planos y contorno)", "comic", 0, False),
+    "popart": ("Pop art", "comic", 0, False),
+    "poster": ("Póster / serigrafía", "comic", 0, False),
+    "fotocopia": ("Fotocopia / fanzine", "comic", 0, False),
+    "riso": ("Risografía (dos tintas)", "comic", 2, False),
+    "pelicula": ("Película antigua", "pelicula", 0, True),
+    "grano": ("Grano de película", "pelicula", 0, True),
+    "polaroid": ("Polaroid / años 70", "pelicula", 0, False),
+    "vineta": ("Viñeteado", "pelicula", 0, False),
+    "fuga": ("Fuga de luz", "pelicula", 1, False),
+    "vhs": ("VHS", "pelicula", 0, True),
+    "glitch": ("Glitch digital", "pelicula", 0, True),
+    "lapiz": ("Dibujo a lápiz", "dibujo", 0, False),
+    "tinta": ("Boceto a tinta", "dibujo", 0, False),
+    "oleo": ("Pintura al óleo", "dibujo", 0, False),
+    "acuarela": ("Acuarela", "dibujo", 0, False),
+    "pixelado": ("Pixelado retro", "dibujo", 0, False),
+    "tiltshift": ("Efecto maqueta (tilt-shift)", "retoque", 0, False),
+    "resplandor": ("Resplandor suave", "retoque", 0, False),
+    "nitidez": ("Nitidez dramática", "retoque", 0, False),
+}
+COLORES_EFECTO = {"duotono": ("#1B1464", "#F6B800"), "virado": ("#2347C6", ""), "punteado": ("#111111", "#FFF6D8"),
+                  "lineas": ("#14245E", "#F4EFE2"), "riso": ("#FF4F8B", "#2347C6"), "fuga": ("#FF7A1A", "")}
+MAX_EFECTOS = 4
+
+
+def limpiar_efectos(lista):
+    res = []
+    for e in (lista if isinstance(lista, list) else [])[:MAX_EFECTOS]:
+        if not isinstance(e, dict) or e.get("e") not in EFECTOS_FOTO:
+            continue
+        c1, c2 = COLORES_EFECTO.get(e["e"], ("#000000", "#FFFFFF"))
+        res.append({"e": e["e"], "i": min(100, max(0, numero(e.get("i"), 70))),
+                    "c1": color_ok(e.get("c1"), c1 or "#000000"), "c2": color_ok(e.get("c2"), c2 or "#FFFFFF")})
+    return res
+
+
+def efectos_moviles(efectos):
+    return any(EFECTOS_FOTO[e["e"]][3] for e in efectos or [])
+
+
+def _escala(im):
+    """Tamaño de referencia del efecto (para que se vea igual en la vista previa y en el tamaño final)."""
+    return max(1.0, (im.width * im.height) ** 0.5 / 100)
+
+
+def _lum(im):
+    return im.convert("L")
+
+
+def _dodge(a, b):
+    if hasattr(ImageMath, "lambda_eval"):
+        r = ImageMath.lambda_eval(lambda d: d["min"](d["a"] * 255 / (256 - d["b"]), 255), a=a, b=b)
+    else:  # Pillow antiguo
+        r = ImageMath.eval("min(a*255/(256-b),255)", a=a, b=b)
+    return r.convert("L")
+
+
+def _trama(W, H, celda, angulo, tipo="puntos"):
+    """Patrón en gris para tramas: puntos (distancia al centro de cada celda) o líneas."""
+    celda = max(3, int(round(celda)))
+    if tipo == "puntos":
+        base = Image.radial_gradient("L").point(lambda v: min(255, int(v * 255 / 181)))
+    else:
+        base = Image.linear_gradient("L").point(lambda v: min(255, abs(v - 128) * 2))
+    tesela = base.resize((celda, celda), Image.BILINEAR)
+    lado = int((W ** 2 + H ** 2) ** 0.5) + celda * 2
+    grande = Image.new("L", (lado, lado))
+    for y in range(0, lado, celda):
+        for x in range(0, lado, celda):
+            grande.paste(tesela, (x, y))
+    grande = grande.rotate(angulo, resample=Image.BILINEAR)
+    x0, y0 = (lado - W) // 2, (lado - H) // 2
+    return grande.crop((x0, y0, x0 + W, y0 + H))
+
+
+def _tramado(im, k, c1, c2, tipo, angulo):
+    """Tinta c1 sobre papel c2, con puntos o líneas que engordan en las zonas oscuras."""
+    W, H = im.size
+    oscuro = ImageOps.invert(ImageOps.autocontrast(_lum(im), cutoff=1))
+    patron = _trama(W, H, _escala(im) * (0.8 + 1.8 * k), angulo, tipo)
+    mascara = ImageChops.subtract(oscuro, patron).point(lambda v: min(255, v * 6))
+    return Image.composite(Image.new("RGB", im.size, rgb(c1)), Image.new("RGB", im.size, rgb(c2)), mascara)
+
+
+def _vineta(im, fuerza):
+    W, H = im.size
+    m = Image.radial_gradient("L").resize((W, H), Image.BILINEAR)
+    m = m.point(lambda v: int(max(0, min(255, (v - 60) * 2.4)) * fuerza))
+    return Image.composite(Image.new("RGB", im.size, (0, 0, 0)), im, m)
+
+
+def _grano(im, k, semilla):
+    random.seed(semilla)
+    W, H = im.size
+    f = 2 if W * H > 900000 else 1
+    ruido = Image.effect_noise((max(1, W // f), max(1, H // f)), 10 + 50 * k)
+    if f > 1:
+        ruido = ruido.resize((W, H), Image.NEAREST)
+    return ImageChops.add(im, Image.merge("RGB", (ruido, ruido, ruido)), 1, -128)
+
+
+def _comic(im, k):
+    s = _escala(im)
+    peq = im.resize((max(1, im.width // 2), max(1, im.height // 2)), Image.LANCZOS).filter(ImageFilter.MedianFilter(5))
+    plano = peq.quantize(colors=max(4, int(12 - 6 * k)), method=Image.MEDIANCUT).convert("RGB").resize(im.size, Image.NEAREST)
+    plano = ImageEnhance.Color(plano).enhance(1.4)
+    bordes = _lum(im).filter(ImageFilter.GaussianBlur(s * 0.15)).filter(ImageFilter.FIND_EDGES)
+    bordes = bordes.point(lambda v: 255 if v > 28 - 12 * k else 0).filter(ImageFilter.MaxFilter(3 if s < 8 else 5))
+    return Image.composite(Image.new("RGB", im.size, (15, 15, 15)), plano, bordes)
+
+
+def _riso(im, k, c1, c2, semilla):
+    W, H = im.size
+    s = _escala(im)
+    l1 = ImageOps.invert(ImageOps.autocontrast(_lum(im))).point(lambda v: int(v * 0.9))
+    r, g, b = im.split()
+    l2 = ImageOps.invert(ImageOps.autocontrast(b)).point(lambda v: int(v * 0.8))
+    d = int(s * (0.3 + 0.8 * k))
+    l2 = ImageChops.offset(l2, d, -d // 2)
+    papel = Image.new("RGB", im.size, (244, 240, 230))
+    t1 = Image.composite(Image.new("RGB", im.size, rgb(c1)), Image.new("RGB", im.size, (255, 255, 255)), l1)
+    t2 = Image.composite(Image.new("RGB", im.size, rgb(c2)), Image.new("RGB", im.size, (255, 255, 255)), l2)
+    return _grano(ImageChops.multiply(ImageChops.multiply(papel, t1), t2), 0.25, semilla)
+
+
+def _pelicula(im, k, semilla):
+    rnd = random.Random(semilla)
+    W, H = im.size
+    s = _escala(im)
+    base = ImageOps.colorize(ImageOps.autocontrast(_lum(im), cutoff=1), "#1E140C", "#EEDFC2", mid="#9C7A55")
+    base = Image.blend(im, base, 0.85).point(lambda v: int(25 + v * 0.85))
+    base = ImageEnhance.Brightness(base).enhance(1 + (rnd.random() - 0.5) * 0.12 * k)  # parpadeo
+    base = _grano(base, 0.35 + 0.4 * k, semilla)
+    d = ImageDraw.Draw(base)
+    for _ in range(int(1 + 4 * k)):  # rayas
+        x = rnd.randrange(W)
+        tono = rnd.choice([(30, 25, 20), (230, 225, 210)])
+        d.line([(x + rnd.uniform(-s, s), 0), (x, H)], fill=tono, width=max(1, int(s * 0.12)))
+    for _ in range(int(3 + 25 * k)):  # motas de polvo
+        x, y, r = rnd.randrange(W), rnd.randrange(H), rnd.uniform(0.1, 0.6) * s
+        d.ellipse((x - r, y - r, x + r, y + r), fill=rnd.choice([(20, 15, 10), (240, 235, 220)]))
+    return _vineta(base, 0.5 + 0.4 * k)
+
+
+def _vhs(im, k, semilla):
+    rnd = random.Random(semilla)
+    W, H = im.size
+    s = _escala(im)
+    peq = im.resize((max(1, int(W / (1.5 + 2 * k))), H), Image.BILINEAR).resize((W, H), Image.BILINEAR)
+    r, g, b = peq.split()
+    d = int(s * (0.3 + 0.8 * k))
+    im2 = Image.merge("RGB", (ImageChops.offset(r, -d, 0), g, ImageChops.offset(b, d, 0)))
+    im2 = ImageEnhance.Color(im2).enhance(1.3)
+    lineas = Image.new("L", (1, 4))
+    lineas.putdata([255, 255, 255, int(255 - 90 * k)])
+    lineas = lineas.resize((W, 4), Image.NEAREST)
+    trama = Image.new("L", (W, H))
+    for y in range(0, H, 4):
+        trama.paste(lineas, (0, y))
+    im2 = ImageChops.multiply(im2, Image.merge("RGB", (trama, trama, trama)))
+    alto = int(H * 0.06)  # franja de ruido que se mueve
+    y0 = int((rnd.random()) * (H - alto))
+    franja = im2.crop((0, y0, W, y0 + alto))
+    im2.paste(ImageChops.offset(franja, int(s * 2 * k), 0), (0, y0))
+    return _grano(im2, 0.25, semilla)
+
+
+def _glitch(im, k, semilla):
+    rnd = random.Random(semilla)
+    W, H = im.size
+    s = _escala(im)
+    r, g, b = im.split()
+    d = int(s * (0.5 + 1.5 * k))
+    out = Image.merge("RGB", (ImageChops.offset(r, d, 0), g, ImageChops.offset(b, -d, 0)))
+    for _ in range(int(3 + 12 * k)):
+        alto = rnd.randint(max(1, int(H * 0.005)), max(2, int(H * 0.06)))
+        y = rnd.randrange(max(1, H - alto))
+        franja = out.crop((0, y, W, y + alto))
+        out.paste(ImageChops.offset(franja, int(rnd.uniform(-1, 1) * s * 6 * k), 0), (0, y))
+    return out
+
+
+def _lapiz(im, k):
+    g = _lum(im)
+    inv = ImageOps.invert(g).filter(ImageFilter.GaussianBlur(_escala(im) * (0.3 + 0.7 * k)))
+    out = ImageOps.autocontrast(_dodge(g, inv), cutoff=1)
+    return Image.merge("RGB", (out, out, out))
+
+
+def _tinta(im, k):
+    s = _escala(im)
+    g = _lum(im).filter(ImageFilter.GaussianBlur(s * 0.12))
+    umbral = 16 - 9 * k
+    bordes = g.filter(ImageFilter.FIND_EDGES).point(lambda v: 255 - int(min(255, max(0, v - umbral) * 18)))
+    if s >= 6:
+        bordes = bordes.filter(ImageFilter.MinFilter(3))
+    return Image.merge("RGB", (bordes, bordes, bordes))
+
+
+def _oleo(im, k):
+    W, H = im.size
+    f = 2 if W * H > 400000 else 1
+    peq = im.resize((W // f, H // f), Image.LANCZOS)
+    tam = 3 + 2 * int(round(2 * k))
+    for _ in range(2):
+        peq = peq.filter(ImageFilter.ModeFilter(tam))
+    out = peq.resize((W, H), Image.BICUBIC)
+    return ImageEnhance.Color(out).enhance(1.25)
+
+
+def _acuarela(im, k, semilla):
+    W, H = im.size
+    s = _escala(im)
+    peq = im.resize((max(1, W // 3), max(1, H // 3)), Image.LANCZOS)
+    for _ in range(1 + int(2 * k)):
+        peq = peq.filter(ImageFilter.MedianFilter(5))
+    out = ImageEnhance.Color(peq.resize((W, H), Image.BICUBIC)).enhance(1.15)
+    out = out.point(lambda v: int(40 + v * 0.85))
+    bordes = ImageOps.invert(_lum(out).filter(ImageFilter.FIND_EDGES)).point(lambda v: max(180, v))
+    out = ImageChops.multiply(out, Image.merge("RGB", (bordes, bordes, bordes)))
+    random.seed(semilla)
+    papel = Image.effect_noise((max(1, W // 4), max(1, H // 4)), 30).resize((W, H), Image.BICUBIC).point(lambda v: 215 + v // 7)
+    return ImageChops.multiply(out, Image.merge("RGB", (papel, papel, papel)))
+
+
+def _efecto(im, e, semilla=0):
+    n, k = e["e"], float(e["i"]) / 100
+    W, H = im.size
+    if n == "bn":
+        return Image.blend(im, _lum(im).convert("RGB"), k)
+    if n == "bn_contraste":
+        g = ImageEnhance.Contrast(ImageOps.autocontrast(_lum(im), cutoff=2)).enhance(1 + 1.2 * k)
+        return g.convert("RGB")
+    if n == "sepia":
+        return Image.blend(im, ImageOps.colorize(_lum(im), "#2B1A0E", "#F3E3C3", mid="#A7805A"), k)
+    if n == "duotono":
+        return Image.blend(im, ImageOps.colorize(ImageOps.autocontrast(_lum(im), cutoff=1), e["c1"], e["c2"]), max(k, 0.01))
+    if n == "virado":
+        return Image.blend(im, ImageOps.colorize(_lum(im), "#000000", "#FFFFFF", mid=e["c1"]), k)
+    if n == "saturar":
+        return ImageEnhance.Contrast(ImageEnhance.Color(im).enhance(1 + 1.3 * k)).enhance(1 + 0.15 * k)
+    if n == "desaturar":
+        return ImageEnhance.Color(im).enhance(1 - 0.7 * k)
+    if n == "negativo":
+        return Image.blend(im, ImageOps.invert(im), k)
+    if n == "punteado":
+        return _tramado(im, k, e["c1"], e["c2"], "puntos", 45)
+    if n == "lineas":
+        return _tramado(im, k, e["c1"], e["c2"], "lineas", 30)
+    if n == "comic":
+        return _comic(im, k)
+    if n == "popart":
+        niveles = ImageOps.autocontrast(_lum(im).filter(ImageFilter.MedianFilter(3)), cutoff=2).point(lambda v: min(3, v // 64))
+        p = niveles.convert("P")
+        paleta = [20, 20, 40, 255, 45, 120, 255, 214, 0, 0, 200, 230] if k >= 0.5 else [20, 20, 40, 230, 60, 60, 255, 214, 0, 255, 250, 235]
+        p.putpalette(paleta + [0] * (768 - len(paleta)))
+        return p.convert("RGB")
+    if n == "poster":
+        out = ImageOps.posterize(ImageEnhance.Color(im).enhance(1.3), 3 - int(round(2 * k)) or 1)
+        return out.filter(ImageFilter.ModeFilter(3))
+    if n == "fotocopia":
+        g = ImageOps.autocontrast(_lum(im), cutoff=3)
+        g = _grano(Image.merge("RGB", (g, g, g)), 0.6, semilla).convert("L")
+        g = g.point(lambda v: 255 if v > 150 - 50 * k else 15)
+        return Image.merge("RGB", (g, g, g))
+    if n == "riso":
+        return _riso(im, k, e["c1"], e["c2"], semilla)
+    if n == "pelicula":
+        return _pelicula(im, k, semilla)
+    if n == "grano":
+        return _grano(im, k, semilla)
+    if n == "polaroid":
+        out = ImageEnhance.Contrast(im).enhance(1 - 0.3 * k)
+        tinte = Image.new("RGB", im.size, (255, 226, 160))
+        out = Image.blend(out, ImageChops.multiply(out, tinte), 0.5 * k).point(lambda v: int(22 * k + v * (1 - 0.12 * k)))
+        return _vineta(ImageEnhance.Color(out).enhance(1 - 0.25 * k), 0.3 * k)
+    if n == "vineta":
+        return _vineta(im, k)
+    if n == "fuga":
+        lado = int(max(W, H) * 2)
+        g = ImageOps.invert(Image.radial_gradient("L").resize((lado, lado), Image.BILINEAR)).point(lambda v: max(0, v - 60) * 255 // 195)
+        g = g.crop((lado // 2 - int(W * 0.15), lado // 2 - int(H * 0.1), lado // 2 - int(W * 0.15) + W, lado // 2 - int(H * 0.1) + H))
+        luz = Image.composite(Image.new("RGB", im.size, rgb(e["c1"])), Image.new("RGB", im.size, (0, 0, 0)), g.point(lambda v: int(v * k)))
+        return ImageChops.screen(im, luz)
+    if n == "vhs":
+        return _vhs(im, k, semilla)
+    if n == "glitch":
+        return _glitch(im, k, semilla)
+    if n == "lapiz":
+        return _lapiz(im, k)
+    if n == "tinta":
+        return _tinta(im, k)
+    if n == "oleo":
+        return _oleo(im, k)
+    if n == "acuarela":
+        return _acuarela(im, k, semilla)
+    if n == "pixelado":
+        b = max(2, int(_escala(im) * (0.3 + 1.7 * k)))
+        return im.resize((max(1, W // b), max(1, H // b)), Image.BILINEAR).resize((W, H), Image.NEAREST)
+    if n == "tiltshift":
+        borroso = im.filter(ImageFilter.GaussianBlur(_escala(im) * (0.3 + 0.8 * k)))
+        m = Image.linear_gradient("L").point(lambda v: min(255, max(0, abs(v - 128) * 4 - 120))).resize(im.size, Image.BILINEAR)
+        return ImageEnhance.Color(Image.composite(borroso, im, m)).enhance(1 + 0.4 * k)
+    if n == "resplandor":
+        brillo = im.filter(ImageFilter.GaussianBlur(_escala(im) * 1.5))
+        return Image.blend(im, ImageChops.screen(im, brillo), 0.85 * k)
+    if n == "nitidez":
+        out = im.filter(ImageFilter.UnsharpMask(radius=max(1, _escala(im) * 0.2), percent=int(80 + 220 * k), threshold=2))
+        return ImageEnhance.Contrast(out).enhance(1 + 0.25 * k)
+    return im
+
+
+def aplicar_efectos(im, efectos, semilla=0, partes="todos"):
+    """Aplica los efectos en orden. partes: "todos", "fijos" (los que no se mueven) o "moviles"."""
+    if not efectos:
+        return im
+    alfa = im.getchannel("A") if im.mode == "RGBA" else None
+    out = im.convert("RGB")
+    for e in efectos:
+        movil = EFECTOS_FOTO.get(e.get("e"), ("", "", 0, False))[3]
+        if partes == "fijos" and movil or partes == "moviles" and not movil:
+            continue
+        try:
+            out = _efecto(out, e, semilla)
+        except Exception as ex:  # un efecto que falla no rompe la pieza
+            print("Efecto con problemas:", e.get("e"), ex)
+    if alfa is not None:
+        out = out.convert("RGBA")
+        out.putalpha(alfa)
+    return out
+
+
+def imagen_de_fondo(fo, Wc, Hc, factor=1.0, partes="todos"):
+    """Foto de fondo ya recortada, con sus efectos, desenfocada y oscurecida (más grande si factor > 1, para el Ken Burns)."""
     if not (fo.get("tipo") == "imagen" and fo["imagen"] and (RECURSOS / fo["imagen"]).exists()):
         return None
     w, h = int(round(Wc * factor)), int(round(Hc * factor))
     img = ImageOps.exif_transpose(Image.open(RECURSOS / fo["imagen"])).convert("RGB")
     img = ImageOps.fit(img, (w, h), Image.LANCZOS)
+    img = aplicar_efectos(img, fo.get("efectos"), 0, partes)
     if float(fo["desenfoque"]) > 0:
         img = img.filter(ImageFilter.GaussianBlur(min(Wc, Hc) * factor * float(fo["desenfoque"]) / 200))
     img = img.convert("RGBA")
@@ -1022,13 +1377,14 @@ class Escena:
             lista = fo.get("fotos") or ([{"imagen": fo["imagen"], "kb": fo.get("kenburns", "no")}] if fo.get("imagen") else [])
             for i, f in enumerate(lista[:MAX_FOTOS]):
                 kb = KB_AUTO[i % len(KB_AUTO)] if f.get("kb") == "auto" else f.get("kb", "no")
-                im = imagen_de_fondo(dict(fo, imagen=f["imagen"]), self.W, self.H, self.z if kb != "no" else 1.0)
+                im = imagen_de_fondo(dict(fo, imagen=f["imagen"]), self.W, self.H, self.z if kb != "no" else 1.0, "fijos")
                 if im is not None:
                     self.fotos.append((im, kb))
         self.mov = fo.get("tipo") == "degradado" and fo.get("mov")
         quieta = len(self.fotos) == 1 and self.fotos[0][1] == "no"
         self.base = None if self.mov else (self.fotos[0][0] if quieta else fondo_color_o_degradado(fo, self.W, self.H))
         self.animar_fotos = bool(self.fotos) and not quieta
+        self.fx_moviles = fo.get("efectos") if (self.fotos and efectos_moviles(fo.get("efectos"))) else None
         self._grad = {}
         self.valores, self.ejemplo = valores or {}, ejemplo
         self.capas = []
@@ -1054,6 +1410,12 @@ class Escena:
         return info["cache"][n]
 
     def fondo(self, t):
+        im = self._fondo(t)
+        if self.fx_moviles:   # grano, película antigua, VHS o glitch: cambian 12 veces por segundo
+            im = aplicar_efectos(im, self.fx_moviles, int(t * 12), "moviles")
+        return im
+
+    def _fondo(self, t):
         if self.mov:
             ang = round(float(self.fo.get("angulo", 180)) + GIRO_DEGRADADO * t / self.dur)
             if ang not in self._grad:
@@ -2063,6 +2425,31 @@ def api_subir_video():
         ruta.unlink(missing_ok=True)
         return jsonify(error="No puedo leer ese vídeo."), 400
     return jsonify(archivo=ruta.name, duracion=round(dur, 2), audio=bool(audio))
+
+
+@app.get("/fx/<nombre>")
+def recurso_con_efectos(nombre):
+    """Vista previa de una foto con efectos (para el editor). Se guarda en caché."""
+    if not recurso_ok(nombre):
+        abort(404)
+    try:
+        efectos = limpiar_efectos(json.loads(request.args.get("e") or "[]"))
+    except Exception:
+        efectos = []
+    lado = int(min(1600, max(100, numero(request.args.get("l"), 900))))
+    clave = hashlib.md5(f"{nombre}|{json.dumps(efectos, sort_keys=True)}|{lado}".encode()).hexdigest()[:16]
+    carpeta = TEMP / "fx"
+    carpeta.mkdir(exist_ok=True)
+    ruta = carpeta / f"{clave}.png"
+    if not ruta.exists():
+        im = ImageOps.exif_transpose(Image.open(RECURSOS / nombre))
+        im = im.convert("RGBA" if im.mode in ("RGBA", "LA", "P") else "RGB")
+        im.thumbnail((lado, lado), Image.LANCZOS)
+        aplicar_efectos(im, efectos).save(ruta)
+        viejos = sorted(carpeta.glob("*.png"), key=lambda x: x.stat().st_mtime)
+        for v in viejos[:-300]:
+            v.unlink(missing_ok=True)
+    return send_file(ruta, mimetype="image/png", max_age=86400)
 
 
 @app.get("/recurso/<path:nombre>")
@@ -3297,6 +3684,10 @@ main{padding-top:8px}
 .fotoF img{width:56px;height:42px;object-fit:cover;border-radius:6px;flex:0 0 auto}
 .fotoF select{flex:1;min-width:0;margin:0}
 .fotoF .btn{flex:0 0 auto}
+.efx{background:var(--campo);border:1px solid var(--linea);border-radius:10px;padding:8px 10px;margin:8px 0}
+.efx1{display:flex;align-items:center;gap:6px}.efx1 b{flex:1;font-size:14px}
+.efx2{display:flex;align-items:center;gap:10px;margin-top:6px;flex-wrap:wrap}.efx2 input[type=range]{flex:1;min-width:120px}
+.efx2 input[type=color]{width:38px;height:30px;padding:0;border:0;vertical-align:middle}
 #bgVelo{background:#000}
 .el{position:absolute;touch-action:none;box-sizing:border-box;display:flex;flex-direction:column;cursor:move}
 .el .tx{width:100%;white-space:pre-line;overflow-wrap:normal;paint-order:stroke fill}
@@ -3412,6 +3803,42 @@ const MOVS_FOTO = [['auto', '🔀 Automático variado'], ['acercar', '🔎 Zoom 
   ['izq', '⬅ Panorámica a la izquierda'], ['der', '➡ Panorámica a la derecha'], ['subir', '⬆ Panorámica hacia arriba'],
   ['bajar', '⬇ Panorámica hacia abajo'], ['no', '⏸ Quieta']];
 /* Qué fotos del fondo se ven en un instante (misma cuenta que el servidor) */
+/* ---------- efectos de foto ---------- */
+const EFX = /*EFX*/[], FAM_EFX = [['color', '🎨 Color y tono'], ['comic', '💥 Cómic e impresión'], ['pelicula', '🎞️ Película y foto antigua'],
+  ['dibujo', '✏️ Dibujo y arte'], ['retoque', '🔆 Retoques']];
+const EFX_M = Object.fromEntries(EFX.map(x => [x.e, x]));
+const ROT_COL = {duotono: ['Oscuros', 'Claros'], punteado: ['Tinta', 'Papel'], lineas: ['Tinta', 'Papel'], riso: ['Tinta 1', 'Tinta 2'], virado: ['Color'], fuga: ['Color de la luz']};
+function urlFoto(nombre, efectos){
+  return efectos && efectos.length ? `/fx/${nombre}?l=900&e=${encodeURIComponent(JSON.stringify(efectos.map(e => ({e: e.e, i: +e.i, c1: e.c1, c2: e.c2}))))}` : `/recurso/${nombre}`;
+}
+function efectosHTML(obj){
+  const L = obj.efectos || [];
+  let h = `<div class="bloque"><b>✨ Efectos de la foto</b><p class="nota">Puedes combinar hasta 4; se aplican en orden.` +
+    (L.some(e => EFX_M[e.e] && EFX_M[e.e].movil) && ES_ANIM ? ' Los marcados con 🎞 se mueven en el vídeo.' : '') + `</p>`;
+  L.forEach((e, i) => { const d = EFX_M[e.e]; if(!d) return; const nc = ROT_COL[e.e] || [];
+    h += `<div class="efx"><div class="efx1"><b>${d.l}</b>${d.movil && ES_ANIM ? ' <span title="Se mueve en el vídeo">🎞</span>' : ''}
+      ${i > 0 ? `<button class="btn mini borde" type="button" data-es="${i}" title="Subir">▲</button>` : ''}
+      <button class="btn mini borde" type="button" data-ex="${i}" title="Quitar">✕</button></div>
+      <div class="efx2"><span class="nota">Intensidad</span><input type="range" min="0" max="100" step="5" value="${e.i}" data-ei="${i}"><span class="nota" data-eo="${i}">${e.i}%</span></div>` +
+      (d.n ? `<div class="efx2">` + nc.slice(0, d.n).map((t, j) => `<label class="nota" style="margin:0">${t} <input type="color" value="${j ? e.c2 : e.c1}" data-ec="${i},${j}"></label>`).join('') + `</div>` : '') + `</div>`; });
+  if(L.length < 4) h += `<select id="efxNuevo"><option value="">＋ Añadir efecto…</option>` +
+    FAM_EFX.map(([f, t]) => `<optgroup label="${t}">` + EFX.filter(x => x.f === f).map(x => `<option value="${x.e}">${x.l}${x.movil && ES_ANIM ? ' 🎞' : ''}</option>`).join('') + `</optgroup>`).join('') + `</select>`;
+  return h + `</div>`;
+}
+function enlazarEfectos(pn, obj){
+  obj.efectos = obj.efectos || [];
+  const listo = () => { despues(); dibujar(); pintarPanel(); };
+  pn.querySelectorAll('[data-ex]').forEach(b => b.onclick = () => { antes(); obj.efectos.splice(+b.dataset.ex, 1); listo(); });
+  pn.querySelectorAll('[data-es]').forEach(b => b.onclick = () => { const i = +b.dataset.es; antes();
+    [obj.efectos[i - 1], obj.efectos[i]] = [obj.efectos[i], obj.efectos[i - 1]]; listo(); });
+  pn.querySelectorAll('[data-ei]').forEach(r => { const i = +r.dataset.ei;
+    r.oninput = () => { pn.querySelector(`[data-eo="${i}"]`).textContent = r.value + '%'; };
+    r.onchange = () => { antes(); obj.efectos[i].i = +r.value; despues(); dibujar(); }; });
+  pn.querySelectorAll('[data-ec]').forEach(x => x.onchange = () => { const [i, j] = x.dataset.ec.split(',').map(Number);
+    antes(); obj.efectos[i][j ? 'c2' : 'c1'] = x.value; despues(); dibujar(); });
+  const n = pn.querySelector('#efxNuevo'); if(n) n.onchange = () => { const d = EFX_M[n.value]; if(!d) return;
+    antes(); obj.efectos.push({e: d.e, i: 70, c1: d.c1, c2: d.c2}); listo(); };
+}
 function fotosVisibles(fo, t, dur){
   const fs = fo.fotos || [], n = fs.length, res = []; if(!n) return res;
   const L = dur / n, F = n > 1 ? Math.min(FUNDIDO_FOTOS, L / 3) : 0;
@@ -3508,7 +3935,8 @@ function fondoFotos(){
   capas.forEach((el, j) => {
     const r = vis[j];
     if(!r){ el.style.backgroundImage = ''; el.dataset.src = ''; el.style.opacity = 0; el.style.transform = ''; return; }
-    if(el.dataset.src !== r.img){ el.style.backgroundImage = `url(/recurso/${r.img})`; el.dataset.src = r.img; }
+    const url = urlFoto(r.img, fo.efectos);
+    if(el.dataset.src !== url){ el.style.backgroundImage = `url("${url}")`; el.dataset.src = url; }
     const e = encuadre(r.kb, r.p, Z);
     el.style.opacity = j === 0 ? 1 : r.alfa;
     el.style.filter = fo.desenfoque > 0 ? `blur(${bs * fo.desenfoque / 200}px)` : '';
@@ -3646,7 +4074,7 @@ function dibujar(){
   $('bgColor').style.background = fondoCSS(fo);
   if(ES_ANIM) fondoFotos();
   else {
-    $('bgImg').style.backgroundImage = conImg ? `url(/recurso/${fo.imagen})` : '';
+    $('bgImg').style.backgroundImage = conImg ? `url("${urlFoto(fo.imagen, fo.efectos)}")` : '';
     $('bgImg').style.filter = conImg && fo.desenfoque > 0 ? `blur(${bs * fo.desenfoque / 200}px)` : '';
   }
   $('bgVelo').style.opacity = conImg ? fo.oscurecer / 100 : 0;
@@ -3671,7 +4099,7 @@ function dibujar(){
     d.style.justifyContent = {arriba: 'flex-start', medio: 'center', abajo: 'flex-end'}[c.alin_v];
     esc.appendChild(d);
     if(c.tipo === 'imagen'){
-      if(c.imagen){ d.style.overflow = 'hidden'; const im = new Image(); im.src = '/recurso/' + c.imagen; im.draggable = false;
+      if(c.imagen){ d.style.overflow = 'hidden'; const im = new Image(); im.src = urlFoto(c.imagen, c.efectos); im.draggable = false;
         im.style.objectFit = c.ajuste === 'cubrir' ? 'cover' : 'contain';
         im.style.objectPosition = `${{izquierda:'left',centro:'center',derecha:'right'}[c.alin_h]} ${{arriba:'top',medio:'center',abajo:'bottom'}[c.alin_v]}`;
         d.appendChild(im); }
@@ -3846,6 +4274,7 @@ function pintarPanel(){
     h += `<label>Colocación dentro de la caja</label>` + segHTML('alin_h', [['izquierda', '⬅'], ['centro', '↔'], ['derecha', '➡']]) +
          `<div style="height:6px"></div>` + segHTML('alin_v', [['arriba', '⬆'], ['medio', '↕'], ['abajo', '⬇']]);
     h += campoHTML({k: 'opacidad', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'});
+    if(c.imagen) h += efectosHTML(c);
   }
   if(pestana === 'estilo'){
     h += campoHTML({k: 'forma', l: 'Forma', t: 'select', o: img ? [['rect', '▭ Rectángulo'], ['elipse', '⬭ Círculo / elipse']]
@@ -3924,7 +4353,8 @@ function pintarPanel(){
   pn.querySelectorAll('[data-capa]').forEach(b => b.onclick = () => { antes(); const i = T.cajas.indexOf(c); T.cajas.splice(i, 1);
     const n = {frente: T.cajas.length, fondo: 0, subir: Math.min(T.cajas.length, i + 1), bajar: Math.max(0, i - 1)}[b.dataset.capa];
     T.cajas.splice(n, 0, c); despues(); dibujar(); });
-  const si = $('subirImg'); if(si) si.onchange = async () => { const r = await subir(si.files[0]); if(r){ antes(); c.imagen = r; despues(); dibujar(); } };
+  const si = $('subirImg'); if(si) si.onchange = async () => { const r = await subir(si.files[0]); if(r){ antes(); c.imagen = r; despues(); dibujar(); pintarPanel(); } };
+  if(c.tipo === 'imagen') enlazarEfectos(pn, c);
   $('bDup').onclick = () => { antes(); const n = JSON.parse(JSON.stringify(c)); n.id = nid(); n.y = r1(n.y + 3); n.x = r1(n.x + 3);
     T.cajas.push(n); despues(); elegir(n.id); };
   $('bBorrar').onclick = () => { if(!confirm('¿Borrar esta caja?')) return; antes(); T.cajas = T.cajas.filter(x => x.id !== c.id); despues(); elegir(null); };
@@ -3974,11 +4404,13 @@ function panelFondo(pn){
       ${fo.fotos.length < 8 ? `<label>＋ Añadir fotos</label><input type="file" accept="image/*" multiple id="subirFotos">` : ''}
       ${fo.fotos.length > 1 ? `<button class="btn mini borde" type="button" id="todasAuto">🔀 Todas en automático variado</button>` : ''}</div>`;
     if(fo.fotos.length) h += campoHTML({k: 'intensidad', l: 'Fuerza del movimiento', t: 'select', o: [['suave', 'Suave'], ['medio', 'Media'], ['marcado', 'Marcada']]}) +
-      campoHTML({k: 'oscurecer', l: 'Oscurecer', t: 'range', min: 0, max: 95, u: '%'}) + campoHTML({k: 'desenfoque', l: 'Desenfocar', t: 'range', min: 0, max: 20, step: 0.5});
+      campoHTML({k: 'oscurecer', l: 'Oscurecer', t: 'range', min: 0, max: 95, u: '%'}) + campoHTML({k: 'desenfoque', l: 'Desenfocar', t: 'range', min: 0, max: 20, step: 0.5}) +
+      efectosHTML(fo);
   } else if(fo.tipo === 'imagen'){
     h += `<label>Imagen de fondo</label><input type="file" accept="image/*" id="subirFondo">`;
     if(fo.imagen) h += `<div class="acciones"><span class="chip">Imagen puesta</span><button class="btn mini borde" type="button" id="quitarFondo">Quitar imagen</button></div>` +
-      campoHTML({k: 'oscurecer', l: 'Oscurecer', t: 'range', min: 0, max: 95, u: '%'}) + campoHTML({k: 'desenfoque', l: 'Desenfocar', t: 'range', min: 0, max: 20, step: 0.5});
+      campoHTML({k: 'oscurecer', l: 'Oscurecer', t: 'range', min: 0, max: 95, u: '%'}) + campoHTML({k: 'desenfoque', l: 'Desenfocar', t: 'range', min: 0, max: 20, step: 0.5}) +
+      efectosHTML(fo);
   }
   if(ES_ANIM) h += `<div class="bloque"><b>⏱ Duración de la animación</b><div class="fila"><div><input type="number" id="durT" min="1" max="60" step="0.5"></div><div class="nota" style="align-self:center">segundos (máx. 60)</div></div></div>`;
   pn.innerHTML = h;
@@ -3987,6 +4419,7 @@ function panelFondo(pn){
   const dT = $('durT'); if(dT){ dT.value = T.duracion; dT.onchange = () => { antes(); T.duracion = Math.min(60, Math.max(1, parseFloat(dT.value) || 8));
     $('barraT').max = T.duracion; tiempo = Math.min(tiempo, T.duracion); despues(); dibujar(); }; }
   enlazar(pn, fo);
+  if(fo.tipo === 'imagen') enlazarEfectos(pn, fo);
   pn.querySelectorAll('[data-a]').forEach(b => b.onclick = () => { antes(); fo.angulo = +b.dataset.a; despues(); pintarPanel(); dibujar(); });
   const c3 = $('c3'); if(c3) c3.onclick = () => { antes(); fo.color3 = '#FFD400'; despues(); pintarPanel(); dibujar(); };
   const q3 = $('q3'); if(q3) q3.onclick = () => { antes(); fo.color3 = ''; despues(); pintarPanel(); dibujar(); };
@@ -4176,6 +4609,11 @@ if(ES_ANIM){
 dibujar(); pintarPanel();
 {% endraw %}</script>
 """
+
+HTML_EDITOR = HTML_EDITOR.replace("/*EFX*/[]", json.dumps(
+    [{"e": k, "l": v[0], "f": v[1], "n": v[2], "movil": v[3],
+      "c1": COLORES_EFECTO.get(k, ("#000000", ""))[0] or "#000000", "c2": COLORES_EFECTO.get(k, ("", "#FFFFFF"))[1] or "#FFFFFF"}
+     for k, v in EFECTOS_FOTO.items()], ensure_ascii=False))
 
 HTML_AJUSTES = r"""
 <h1>Ajustes</h1>
