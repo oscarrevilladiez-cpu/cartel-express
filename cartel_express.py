@@ -40,7 +40,7 @@ from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageEnhance, ImageFil
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.17.0"
+VERSION = "3.18.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -246,6 +246,7 @@ def caja_defecto(tipo="texto"):
         "relleno_color": "#000000", "relleno_op": 0, "radio": 0, "margen": 0,
         "marco": 0, "marco_color": "#FFFFFF",
         "opacidad": 100, "forma": "rect", "giro": 0,
+        "editable": True,   # las cajas de imagen: ¿se puede cambiar la foto al usar?
         "anim": dict(ANIM_DEF),
     }
 
@@ -2719,6 +2720,7 @@ def datos_de_fila(t, fila):
         if c["tipo"] == "imagen":
             if recurso_ok(v):
                 fotos[nombre] = v
+            continue
         elif c.get("campo") != "fijo":
             valores[nombre] = v[:2000]
     return valores, fotos
@@ -2729,6 +2731,13 @@ def etiqueta_datos(valores):
     return (" · ".join(partes) or "Datos")[:60]
 
 
+def fondo_de_formulario(form):
+    try:
+        return limpiar_fotos(json.loads(form.get("fotos") or "null"))
+    except Exception:
+        return []
+
+
 def recordar_uso(pid, t, filas):
     """Guarda solos los datos de lo último que se ha generado (los 8 más recientes del proyecto)."""
     try:
@@ -2736,11 +2745,12 @@ def recordar_uso(pid, t, filas):
         recientes = pr.setdefault("datos_auto", [])
         for fila in filas[:3]:
             valores, fotos = datos_de_fila(t, fila)
-            if not valores and not fotos:
+            fondo = fondo_de_formulario(request.form) if request else []
+            if not valores and not fotos and not fondo:
                 continue
-            firma = json.dumps([valores, fotos], sort_keys=True, ensure_ascii=False)
-            recientes[:] = [d for d in recientes if json.dumps([d["valores"], d["fotos"]], sort_keys=True, ensure_ascii=False) != firma]
-            recientes.insert(0, {"id": nuevo_id(), "nombre": etiqueta_datos(valores), "valores": valores, "fotos": fotos,
+            firma = json.dumps([valores, fotos, fondo], sort_keys=True, ensure_ascii=False)
+            recientes[:] = [d for d in recientes if json.dumps([d["valores"], d["fotos"], d.get("fondo", [])], sort_keys=True, ensure_ascii=False) != firma]
+            recientes.insert(0, {"id": nuevo_id(), "nombre": etiqueta_datos(valores), "valores": valores, "fotos": fotos, "fondo": fondo,
                                  "pieza": t.get("nombre", ""), "fecha": time.time()})
         del recientes[8:]
         guardar_proyecto(pr)
@@ -2760,9 +2770,10 @@ def datos_guardar(pid):
     nombre = str(d.get("nombre") or "").strip()[:60] or "Datos"
     valores = {str(k)[:60]: str(v)[:2000] for k, v in (d.get("valores") or {}).items() if str(v).strip()}
     fotos = {str(k)[:60]: v for k, v in (d.get("fotos") or {}).items() if isinstance(v, str) and recurso_ok(v)}
+    fondo = limpiar_fotos(d.get("fondo"))
     pr = cargar_proyecto(pid)
     lista = [x for x in pr.setdefault("datos", []) if x["nombre"].lower() != nombre.lower()]
-    lista.insert(0, {"id": nuevo_id(), "nombre": nombre, "valores": valores, "fotos": fotos, "fecha": time.time()})
+    lista.insert(0, {"id": nuevo_id(), "nombre": nombre, "valores": valores, "fotos": fotos, "fondo": fondo, "fecha": time.time()})
     pr["datos"] = lista[:50]
     guardar_proyecto(pr)
     return jsonify(ok=True)
@@ -3463,7 +3474,7 @@ if('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWork
 /* Al usar una plantilla: cambiar las fotos de sus cajas de imagen (por cada versión) */
 function anadirFotosFila(n, ant){
   if(typeof T === 'undefined') return;
-  const imgs = T.cajas.filter(c => c.tipo === 'imagen');
+  const imgs = T.cajas.filter(c => c.tipo === 'imagen' && c.editable !== false);
   if(!imgs.length) return;
   n.insertAdjacentHTML('beforeend', '<label>Fotos e imágenes</label>');
   const cont = document.createElement('div'); cont.className = 'fotosFila';
@@ -3471,7 +3482,7 @@ function anadirFotosFila(n, ant){
     const prev = ant && ant.querySelector(`[data-k="${c.id}"]`);
     const d = document.createElement('div'); d.className = 'fotoU';
     d.innerHTML = `<span class="mi"><img alt=""></span><b></b><label class="btn mini borde" style="margin:0">Cambiar<input type="file" accept="image/*" style="display:none"></label>
-      <button type="button" class="btn mini borde q" title="Volver a la de la plantilla">↺</button><input type="hidden" data-k="${c.id}">`;
+      <button type="button" class="btn mini borde q" title="Volver a la de la plantilla">↺</button><input type="hidden" data-k="${c.id}" data-base="${c.imagen || ''}">`;
     d.querySelector('b').textContent = c.nombre || 'Imagen';
     const h = d.querySelector('input[type=hidden]'), im = d.querySelector('img');
     const pintar = () => { const v = h.value || c.imagen; im.src = v ? '/recurso/' + v : ''; im.style.visibility = v ? '' : 'hidden';
@@ -3514,23 +3525,33 @@ function recuperarDatos(v){
   const fila = document.querySelector('#filas .fila-datos'); if(!fila) return;
   const busca = (obj, nombre) => { const k = Object.keys(obj).find(x => normN(x) === normN(nombre)); return k === undefined ? undefined : obj[k]; };
   let n = 0;
+  const imgs = T.cajas.filter(c => c.tipo === 'imagen' && fila.querySelector(`[data-k="${c.id}"]`));
+  const fotosG = Object.values(d.fotos || {});
   T.cajas.forEach(c => {
     const inp = fila.querySelector(`[data-k="${c.id}"]`); if(!inp) return;
-    const val = busca(c.tipo === 'imagen' ? d.fotos : d.valores, c.nombre || ''); if(val === undefined) return;
-    inp.value = val; n++;
+    let val = busca(c.tipo === 'imagen' ? (d.fotos || {}) : d.valores, c.nombre || '');
+    // si la pieza solo tiene una foto editable y los datos solo una, se usan aunque las cajas se llamen distinto
+    if(val === undefined && c.tipo === 'imagen' && imgs.length === 1 && fotosG.length === 1) val = fotosG[0];
+    if(val === undefined) return;
+    inp.value = c.tipo === 'imagen' && val === c.imagen ? '' : val; n++;
     inp.dispatchEvent(new Event(c.tipo === 'imagen' ? 'cambio' : 'input', {bubbles: true}));
   });
+  if((d.fondo || []).length && typeof fotosU !== 'undefined' && document.getElementById('fotosUsar')){
+    fotosU = d.fondo.map(f => ({...f})); fotosTocadas = true; pintarFotosU(); n++; }
   refrescarUsar(); avisar(n ? `✅ Datos recuperados (${n} campos)` : 'Ningún campo coincide con esta pieza');
 }
 function datosDeFila(){
   const fila = document.querySelector('#filas .fila-datos'), valores = {}, fotos = {};
-  if(fila) T.cajas.forEach(c => { const inp = fila.querySelector(`[data-k="${c.id}"]`); if(!inp || !inp.value.trim()) return;
-    (c.tipo === 'imagen' ? fotos : valores)[c.nombre || c.id] = inp.value; });
-  return {valores, fotos};
+  if(fila) T.cajas.forEach(c => { const inp = fila.querySelector(`[data-k="${c.id}"]`); if(!inp) return;
+    const v = c.tipo === 'imagen' ? (inp.value || c.imagen || '') : inp.value;   // la foto que se ve (cambiada o la de la plantilla)
+    if(!v.trim()) return;
+    (c.tipo === 'imagen' ? fotos : valores)[c.nombre || c.id] = v; });
+  const fondo = (typeof fotosU !== 'undefined' && fotosU.length) ? fotosU.map(f => ({imagen: f.imagen, kb: f.kb})) : [];
+  return {valores, fotos, fondo};
 }
 async function guardarDatos(){
   const d = datosDeFila();
-  if(!Object.keys(d.valores).length && !Object.keys(d.fotos).length){ alert('Rellena algún campo primero.'); return; }
+  if(!Object.keys(d.valores).length && !Object.keys(d.fotos).length && !d.fondo.length){ alert('Rellena algún campo primero.'); return; }
   const sug = Object.values(d.valores).map(v => v.replace(/\n/g, ' ')).slice(0, 2).join(' · ').slice(0, 40);
   const nombre = prompt('Nombre para estos datos (p. ej. "Burgos 12 dic"):', sug); if(nombre === null) return;
   const r = await fetch(`/p/${pidUsar()}/datos/guardar`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(Object.assign({nombre}, d))});
@@ -4481,6 +4502,8 @@ main{padding-top:8px}
 .el.vacia{outline:1px dashed rgba(255,255,255,.6);outline-offset:-1px}
 .el.vacia::after{content:attr(data-n);position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,.8);font:600 11px system-ui;text-shadow:0 0 3px #000}
 #esc.editando .el{outline:1px dashed rgba(255,255,255,.35);outline-offset:0}
+#esc.editando .el.editable::before{content:"";position:absolute;right:3px;top:3px;width:9px;height:9px;border-radius:50%;
+  background:#4F72FF;border:1.5px solid #fff;z-index:3;pointer-events:none;box-shadow:0 0 2px rgba(0,0,0,.5)}
 #marco{position:absolute;display:none;z-index:55;outline:2px solid var(--acento);box-sizing:border-box;touch-action:none;cursor:move;background:transparent}
 .asa{display:none;position:absolute;right:-11px;bottom:-11px;width:24px;height:24px;border-radius:50%;
   background:var(--acento);border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);cursor:nwse-resize;z-index:60}
@@ -4954,7 +4977,7 @@ function dibujar(){
   if(verGuias) pintarGuias($('guias'), T.formato, T.ancho, T.alto); else $('guias').innerHTML = '';
   esc.querySelectorAll('.el').forEach(e => e.remove());
   T.cajas.forEach(c => {
-    const d = document.createElement('div'); d.className = 'el' + (c.id === sel ? ' sel' : ''); d.dataset.id = c.id; d.dataset.n = c.nombre;
+    const d = document.createElement('div'); d.className = 'el' + (c.id === sel ? ' sel' : '') + (esEditable(c) ? ' editable' : ''); d.dataset.id = c.id; d.dataset.n = c.nombre;
     d.style.left = c.x + '%'; d.style.top = c.y + '%'; d.style.width = c.w + '%'; d.style.height = c.h + '%';
     d.style.padding = (c.margen * bs / 100) + 'px';
     d.style.borderRadius = (c.radio * bs / 100) + 'px';
@@ -5166,6 +5189,8 @@ const ICO = {
   borrar: '<path d="M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3"/>',
   cerrar: '<path d="M6 6l12 12M18 6L6 18"/>',
   pistas: '<path d="M4 6h10M4 12h16M4 18h7"/><circle cx="17" cy="6" r="2"/><circle cx="14" cy="18" r="2"/>',
+  candado: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  abierto: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/><path d="M12 15v2"/>',
 };
 const ico = (n, cl = '') => `<svg class="ico ${cl}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICO[n] || ''}</svg>`;
 /* Dibujo pequeño de una forma (para elegir formas y máscaras) */
@@ -5193,7 +5218,14 @@ function listaHerr(ctx){
   return [['imagen', 'imagen', 'Imagen'], ['mascara', 'mascara', 'Máscara'], ['ajuste', 'ajuste', 'Ajuste'], ['efectos', 'efectos', 'Efectos'], ['opac', 'opac', 'Opacidad'],
     ['marco', 'marco', 'Contorno'], ['sombra', 'sombra', 'Sombra'], ['pos', 'pos', 'Posición'], ...anim];
 }
-const ACCIONES = {'+texto': () => anadir('texto'), '+imagen': () => anadir('imagen'), guias: () => { alternarGuias(); pintarBarra(); }, real: () => verReal()};
+const esEditable = c => c.tipo === 'imagen' ? c.editable !== false : c.campo !== 'fijo';
+const ACCIONES = {'+texto': () => anadir('texto'), '+imagen': () => anadir('imagen'), guias: () => { alternarGuias(); pintarBarra(); }, real: () => verReal(),
+  editable: () => { const c = T.cajas.find(x => x.id === sel); if(!c) return; antes();
+    if(c.tipo === 'imagen') c.editable = c.editable === false;
+    else if(c.campo === 'fijo'){ c.campo = 'texto'; if(!c.nombre || /^(Texto|Forma)$/.test(c.nombre)) c.nombre = 'Campo'; }
+    else c.campo = 'fijo';
+    despues(); pintarPanel(); dibujar();
+    avisar(esEditable(c) ? '✏️ Se podrá cambiar al usar' : '🔒 Fija: no se cambia al usar'); }};
 function abrir(id){
   if(ACCIONES[id]) return ACCIONES[id]();
   herr = herr === id ? null : id; pintarPanel();
@@ -5202,8 +5234,10 @@ function cerrarHoja(){ herr = null; pintarPanel(); }
 function pintarPanel(){ pintarBarra(); pintarHoja(); }
 function pintarBarra(){
   const b = $('barra'), ctx = contexto(), x = ctx === _ctxBarra ? b.scrollLeft : 0;
-  b.innerHTML = listaHerr(ctx).map(h => h === '|' ? '<span class="sep"></span>' :
-    `<button type="button" data-h="${h[0]}" class="${herr === h[0] || (h[0] === 'guias' && verGuias) ? 'on' : ''}">${ico(h[1])}<span>${h[2]}</span></button>`).join('');
+  const cs = T.cajas.find(x => x.id === sel);
+  const lista = listaHerr(ctx); if(cs) lista.unshift(esEditable(cs) ? ['editable', 'abierto', 'Editable'] : ['editable', 'candado', 'Fija'], '|');
+  b.innerHTML = lista.map(h => h === '|' ? '<span class="sep"></span>' :
+    `<button type="button" data-h="${h[0]}" class="${herr === h[0] || (h[0] === 'guias' && verGuias) || (h[0] === 'editable' && esEditable(cs)) ? 'on' : ''}">${ico(h[1])}<span>${h[2]}</span></button>`).join('');
   b.querySelectorAll('[data-h]').forEach(x => x.onclick = () => abrir(x.dataset.h));
   b.scrollLeft = x; _ctxBarra = ctx;
 }
@@ -5261,6 +5295,7 @@ const HOJAS = {
     else h += campoHTML({k: 'texto', l: c.campo === 'fijo' ? 'Texto' : 'Texto de ejemplo / por defecto', t: 'area'});
     if(c.campo !== 'fijo') h += campoHTML({k: 'nombre', l: 'Nombre del campo (así aparece al rellenar)', t: 'text'});
     pn.innerHTML = h; enlazar(pn, c, ['campo']);
+    pn.querySelector('[data-k="campo"]').addEventListener('change', () => pintarBarra());
   },
   fuente(pn, c){
     pn.innerHTML = `<div class="estilos" style="margin-top:4px"><button type="button" data-tg="negrita" style="font-weight:800">B</button><button type="button" data-tg="cursiva" style="font-style:italic;font-family:serif">I</button><button type="button" data-tg="mayus">AA</button></div>
@@ -5326,8 +5361,9 @@ const HOJAS = {
   imagen(pn, c){
     pn.innerHTML = (c.imagen ? `<div class="miniImg"><img src="${urlFoto(c.imagen, c.efectos)}" alt=""></div>` : '') +
       `<label>${c.imagen ? 'Cambiar la imagen' : 'Elegir imagen'} (PNG transparente es lo ideal para logos)</label><input type="file" accept="image/*" id="subirImg">` +
-      campoHTML({k: 'nombre', l: 'Nombre', t: 'text'});
-    enlazar(pn, c);
+      campoHTML({k: 'nombre', l: 'Nombre (así aparece al usar y en los datos guardados)', t: 'text'}) +
+      campoHTML({k: 'editable', t: 'check', l2: 'Se puede cambiar la foto al usar la plantilla'});
+    enlazar(pn, c, ['editable']);
     $('subirImg').onchange = async e => { const r = await subir(e.target.files[0]); if(r){ antes(); c.imagen = r; despues(); dibujar(); pintarHoja(); } };
   },
   ajuste(pn, c){
