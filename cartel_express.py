@@ -38,7 +38,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.10.0"
+VERSION = "3.11.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -207,7 +207,11 @@ DURANTE = ["nada", "latido", "flotar", "zoom_lento"]
 ANIM_DEF = {"entra": 0.0, "sale": 999.0, "ent": "fundido", "ent_dur": 0.6, "sal": "ninguna", "sal_dur": 0.5, "durante": "nada",
             "texto": "no", "texto_dur": 1.5}
 TEXTOS_ANIM = ["no", "maquina", "palabras"]
-KENBURNS = ["no", "acercar", "alejar", "izq", "der"]
+KENBURNS = ["no", "acercar", "alejar", "izq", "der", "subir", "bajar", "auto"]
+KB_AUTO = ["acercar", "izq", "alejar", "der", "subir", "bajar"]   # orden del movimiento «automático variado»
+INTENSIDAD_KB = {"suave": 1.08, "medio": 1.15, "marcado": 1.25}  # cuánto se acerca o se desplaza la foto
+MAX_FOTOS = 8          # fotos como máximo en el fondo de una animación
+FUNDIDO_FOTOS = 0.8    # segundos del fundido entre una foto de fondo y la siguiente
 
 
 def limpiar_anim(a):
@@ -319,7 +323,8 @@ def fondo_defecto(tipo_pieza="cartel"):
     return {"tipo": "color", "color": "#000000" if tipo_pieza == "portada" else "#141414",
             "color2": "#E8552D", "color3": "", "angulo": 180,
             "opacidad": 0 if tipo_pieza == "portada" else 100,
-            "imagen": "", "oscurecer": 35, "desenfoque": 0, "kenburns": "acercar", "mov": False}
+            "imagen": "", "oscurecer": 35, "desenfoque": 0, "kenburns": "acercar", "mov": False,
+            "fotos": [], "intensidad": "suave"}
 
 
 def pieza_nueva(formato="v916", ancho=None, alto=None, nombre=None, tipo="cartel"):
@@ -346,8 +351,11 @@ def normalizar_pieza(p):
     fo = p.setdefault("fondo", fondo_defecto(p["tipo"]))
     if "tipo" not in fo:
         fo["tipo"] = "imagen" if fo.get("imagen") else "color"
+    fo.setdefault("intensidad", "medio")   # las animaciones de antes se movían con intensidad media
     for k, v in fondo_defecto(p["tipo"]).items():
         fo.setdefault(k, v)
+    if not fo["fotos"] and fo.get("imagen") and p["tipo"] in TIPOS_ANIMADOS:
+        fo["fotos"] = [{"imagen": fo["imagen"], "kb": fo.get("kenburns", "no")}]
     for k, v in (("duracion", 8), ("musica", ""), ("musica_inicio", 0), ("musica_fundido", 1.5), ("musica_volumen", 100),
                  ("cierre_modo", "encima"), ("cierre_video", ""), ("cierre_video_dur", 0), ("cierre_video_textos", True)):
         p.setdefault(k, v)
@@ -397,6 +405,27 @@ def limpiar_caja(d):
     return c
 
 
+def limpiar_fotos(lista):
+    """Fotos del fondo de una animación: [{"imagen": recurso, "kb": movimiento}, ...]"""
+    fotos = []
+    for f in (lista if isinstance(lista, list) else [])[:MAX_FOTOS]:
+        if isinstance(f, dict) and recurso_ok(f.get("imagen")):
+            fotos.append({"imagen": f["imagen"], "kb": f.get("kb") if f.get("kb") in KENBURNS else "no"})
+    return fotos
+
+
+def fotos_cambiadas(t, form):
+    """Al usar una animación o un cierre se pueden cambiar las fotos del fondo."""
+    try:
+        fotos = limpiar_fotos(json.loads(form.get("fotos") or "null"))
+    except Exception:
+        fotos = []
+    if fotos:
+        t = copy.deepcopy(t)
+        t["fondo"].update(tipo="imagen", fotos=fotos, imagen=fotos[0]["imagen"], kenburns=fotos[0]["kb"])
+    return t
+
+
 def limpiar_pieza(d, previa=None):
     p = previa.copy() if previa else pieza_nueva()
     if isinstance(d.get("nombre"), str):
@@ -414,7 +443,16 @@ def limpiar_pieza(d, previa=None):
                   "oscurecer": min(95, max(0, numero(fd.get("oscurecer"), 35))),
                   "desenfoque": min(20, max(0, numero(fd.get("desenfoque"), 0))),
                   "kenburns": fd.get("kenburns") if fd.get("kenburns") in KENBURNS else "no",
-                  "mov": bool(fd.get("mov"))}
+                  "mov": bool(fd.get("mov")),
+                  "intensidad": fd.get("intensidad") if fd.get("intensidad") in INTENSIDAD_KB else "medio",
+                  "fotos": limpiar_fotos(fd.get("fotos")) if p.get("tipo") in TIPOS_ANIMADOS else []}
+    fo = p["fondo"]
+    if fo["fotos"]:
+        fo["imagen"], fo["kenburns"] = fo["fotos"][0]["imagen"], fo["fotos"][0]["kb"]
+    elif fo["imagen"] and p.get("tipo") in TIPOS_ANIMADOS and "fotos" not in fd:
+        fo["fotos"] = [{"imagen": fo["imagen"], "kb": fo["kenburns"]}]
+    elif p.get("tipo") in TIPOS_ANIMADOS:
+        fo["imagen"] = ""
     p["duracion"] = min(60, max(1, numero(d.get("duracion"), p.get("duracion", 8))))
     p["musica"] = d.get("musica") if recurso_ok(d.get("musica")) else ""
     p["musica_inicio"] = max(0, numero(d.get("musica_inicio"), 0))
@@ -875,6 +913,46 @@ ZOOM_KB = 1.15        # cuánto se acerca la foto en el efecto Ken Burns
 GIRO_DEGRADADO = 120  # grados que gira el degradado animado en toda la duración
 
 
+def tramos_fotos(n, dur, t, fotos):
+    """Qué fotos del fondo se ven en el segundo t: [(foto, movimiento, avance 0-1, opacidad)].
+    Misma cuenta que el editor (JavaScript)."""
+    L = dur / n
+    F = min(FUNDIDO_FOTOS, L / 3) if n > 1 else 0
+    res = []
+    for i in range(n):
+        ini = 0 if i == 0 else i * L - F / 2
+        fin = dur if i == n - 1 else (i + 1) * L + F / 2
+        if ini <= t <= fin or (i == n - 1 and t > fin):
+            p = min(1.0, max(0.0, (t - ini) / max(0.001, fin - ini)))
+            alfa = 1.0 if (i == 0 or not res) else min(1.0, max(0.0, (t - ini) / max(0.001, F)))
+            res.append((fotos[i][0], fotos[i][1], p, alfa))
+    return res
+
+
+def mover_foto(foto, kb, p, Z, W, H):
+    """Encuadre de la foto (preparada a tamaño Z) en el instante p del movimiento."""
+    if kb == "no":
+        return foto.resize((W, H), Image.BILINEAR) if foto.size != (W, H) else foto.copy()
+    z, ux, uy = Z, 0.0, 0.0
+    a = (1 - 1 / Z) / 2
+    if kb == "acercar":
+        z = 1 + (Z - 1) * p
+    elif kb == "alejar":
+        z = Z - (Z - 1) * p
+    elif kb == "izq":
+        ux = -a + 2 * a * p
+    elif kb == "der":
+        ux = a - 2 * a * p
+    elif kb == "subir":
+        uy = -a + 2 * a * p
+    elif kb == "bajar":
+        uy = a - 2 * a * p
+    bw, bh = foto.size
+    cw, ch = bw / z, bh / z
+    cx, cy = bw / 2 + ux * bw, bh / 2 + uy * bh
+    return foto.resize((W, H), Image.BILINEAR, box=(cx - cw / 2, cy - ch / 2, cx + cw / 2, cy + ch / 2))
+
+
 def ease_out(p):
     return 1 - (1 - p) ** 3
 
@@ -938,11 +1016,19 @@ class Escena:
         self.dur = float(pieza.get("duracion", 8))
         fo = pieza["fondo"]
         self.fo = fo
-        self.kb = fo.get("kenburns", "no") if fo.get("tipo") == "imagen" else "no"
-        self.foto = imagen_de_fondo(fo, self.W, self.H, ZOOM_KB if self.kb != "no" else 1.0)
+        self.z = INTENSIDAD_KB.get(fo.get("intensidad"), ZOOM_KB)
+        self.fotos = []   # [(imagen preparada, movimiento)]
+        if fo.get("tipo") == "imagen":
+            lista = fo.get("fotos") or ([{"imagen": fo["imagen"], "kb": fo.get("kenburns", "no")}] if fo.get("imagen") else [])
+            for i, f in enumerate(lista[:MAX_FOTOS]):
+                kb = KB_AUTO[i % len(KB_AUTO)] if f.get("kb") == "auto" else f.get("kb", "no")
+                im = imagen_de_fondo(dict(fo, imagen=f["imagen"]), self.W, self.H, self.z if kb != "no" else 1.0)
+                if im is not None:
+                    self.fotos.append((im, kb))
         self.mov = fo.get("tipo") == "degradado" and fo.get("mov")
-        self.base = None if self.mov else (self.foto if (self.foto is not None and self.kb == "no")
-                                          else fondo_color_o_degradado(fo, self.W, self.H))
+        quieta = len(self.fotos) == 1 and self.fotos[0][1] == "no"
+        self.base = None if self.mov else (self.fotos[0][0] if quieta else fondo_color_o_degradado(fo, self.W, self.H))
+        self.animar_fotos = bool(self.fotos) and not quieta
         self._grad = {}
         self.valores, self.ejemplo = valores or {}, ejemplo
         self.capas = []
@@ -973,21 +1059,14 @@ class Escena:
             if ang not in self._grad:
                 self._grad[ang] = fondo_color_o_degradado(self.fo, self.W, self.H, ang)
             return self._grad[ang].copy()
-        if self.foto is not None and self.kb != "no":
-            p = min(1.0, max(0.0, t / self.dur))
-            z, u = ZOOM_KB, 0.0
-            if self.kb == "acercar":
-                z = 1 + (ZOOM_KB - 1) * p
-            elif self.kb == "alejar":
-                z = ZOOM_KB - (ZOOM_KB - 1) * p
-            else:
-                a = (1 - 1 / z) / 2
-                u = -a + 2 * a * p if self.kb == "izq" else a - 2 * a * p
-            bw, bh = self.foto.size
-            cw, ch = bw / z, bh / z
-            cx = bw / 2 + u * bw
-            caja = (cx - cw / 2, (bh - ch) / 2, cx + cw / 2, (bh + ch) / 2)
-            return self.foto.resize((self.W, self.H), Image.BILINEAR, box=caja)
+        if self.animar_fotos:
+            lienzo = self.base.copy()
+            for foto, kb, p, alfa in tramos_fotos(len(self.fotos), self.dur, t, self.fotos):
+                cuadro = mover_foto(foto, kb, p, self.z, self.W, self.H)
+                if alfa < 1:
+                    cuadro.putalpha(cuadro.getchannel("A").point(lambda v: int(v * alfa)))
+                lienzo.alpha_composite(cuadro)
+            return lienzo
         return self.base.copy()
 
     def fotograma(self, t):
@@ -1780,9 +1859,10 @@ def pieza_fotograma(pid, tid):
         except Exception:
             valores = {}
         esc = min(1.0, 1000 / max(t["ancho"], t["alto"]))
-        return enviar_imagen(renderizar(t, valores, esc, t=instante))
+        return enviar_imagen(renderizar(fotos_cambiadas(t, request.form), valores, esc, t=instante))
     ext = ".png" if request.form.get("tipo") == "png" else ".jpg"
     archivos = []
+    t = fotos_cambiadas(t, request.form)
     for valores in filas_de(request.form)[:30]:
         im = renderizar(t, valores, t=instante)
         nombre = nombre_salida(t["nombre"], valores, t, ext)
@@ -1800,7 +1880,7 @@ def pieza_fotograma(pid, tid):
 @app.post("/p/<pid>/t/<tid>/animar")
 def pieza_animar(pid, tid):
     pr = cargar_proyecto(pid)
-    t = buscar_pieza(pr, tid)
+    t = fotos_cambiadas(buscar_pieza(pr, tid), request.form)
     ids = []
     for valores in filas_de(request.form)[:30]:
         tid2 = nuevo_id()
@@ -1816,7 +1896,7 @@ def pieza_animar(pid, tid):
 @app.post("/p/<pid>/t/<tid>/cierre")
 def pieza_cierre(pid, tid):
     pr = cargar_proyecto(pid)
-    t = buscar_pieza(pr, tid)
+    t = fotos_cambiadas(buscar_pieza(pr, tid), request.form)
     video = request.files.get("video")
     if not video or not video.filename:
         return jsonify(error="Falta el vídeo."), 400
@@ -2883,6 +2963,19 @@ HTML_ANIM_USAR = r"""
 </div>
 <p class="nota">{{ pr.nombre }} · {{ t.ancho }}×{{ t.alto }} · {{ t.duracion }} s{% if t.musica %} · 🎵 con música{% endif %}</p>
 
+{% if t.fondo.tipo == 'imagen' and t.fondo.fotos %}
+<h2>Fotos del fondo</h2>
+<div class="carta">
+  <style>.fotosFondo{display:flex;flex-direction:column;gap:8px;margin:8px 0}
+  .fotoF{display:flex;gap:8px;align-items:center;background:var(--campo);border:1px solid var(--linea);border-radius:10px;padding:6px}
+  .fotoF img{width:56px;height:42px;object-fit:cover;border-radius:6px;flex:0 0 auto}
+  .fotoF select{flex:1;min-width:0;margin:0}.fotoF .btn{flex:0 0 auto}</style>
+  <p class="nota" style="margin-top:0">Son las de la plantilla. Puedes cambiarlas, quitarlas o añadir más solo para este vídeo (la plantilla no cambia).</p>
+  <div class="fotosFondo" id="fotosUsar"></div>
+  <label>＋ Añadir fotos</label><input type="file" accept="image/*" multiple id="masFotos">
+</div>
+{% endif %}
+
 <h2>Datos</h2>
 <div id="filas"></div>
 <button class="btn borde" style="width:100%" type="button" onclick="anadirFila()">＋ Otra versión (un vídeo por cada una)</button>
@@ -2944,7 +3037,7 @@ function filas(){ return [...document.querySelectorAll('#filas .fila-datos')].ma
 let _p = null;
 function pedirPrevia(){ clearTimeout(_p); _p = setTimeout(async () => {
   const fd = new FormData(); fd.append('valores', JSON.stringify(filas()[0] || {})); fd.append('t', $('barra').value);
-  const r = await fetch(URLP + '/fotograma', {method: 'POST', body: fd}); if(!r.ok) return;
+  anadirFotos(fd); const r = await fetch(URLP + '/fotograma', {method: 'POST', body: fd}); if(!r.ok) return;
   const img = $('previa'), viejo = img.src; img.src = URL.createObjectURL(await r.blob());
   if(viejo.startsWith('blob:')) URL.revokeObjectURL(viejo);
 }, 350); }
@@ -2953,7 +3046,7 @@ $('barra').oninput = () => { $('instante').textContent = parseFloat($('barra').v
 async function exportarFoto(){
   avisar('Generando…');
   const fd = new FormData(); fd.append('guardar', '1'); fd.append('t', $('barra').value); fd.append('tipo', tipo); fd.append('filas', JSON.stringify(filas()));
-  const r = await fetch(URLP + '/fotograma', {method: 'POST', body: fd}); const j = await r.json().catch(() => ({}));
+  anadirFotos(fd); const r = await fetch(URLP + '/fotograma', {method: 'POST', body: fd}); const j = await r.json().catch(() => ({}));
   if(!r.ok){ alert(j.error || 'No se pudo exportar'); return; }
   $('resFoto').innerHTML = j.archivos.map(a => `<div style="margin-top:14px"><b style="font-size:14px">${a.etiqueta}</b>
     <img src="/ver/${a.archivo}" style="max-width:100%;max-height:50vh;display:block;margin-top:6px;border-radius:8px" alt="">
@@ -2962,7 +3055,7 @@ async function exportarFoto(){
 async function generarVideo(){
   const btn = $('bVideo'); btn.disabled = true;
   const fd = new FormData(); fd.append('filas', JSON.stringify(filas()));
-  const r = await fetch(URLP + '/animar', {method: 'POST', body: fd}); const j = await r.json().catch(() => ({}));
+  anadirFotos(fd); const r = await fetch(URLP + '/animar', {method: 'POST', body: fd}); const j = await r.json().catch(() => ({}));
   btn.disabled = false;
   if(!r.ok){ alert(j.error || 'No se pudo empezar'); return; }
   $('resVideo').innerHTML = j.trabajos.map(id => `<div id="t_${id}" style="margin-top:14px"><b class="et">En cola…</b><div class="estado">Esperando</div><div class="barra"><b></b></div></div>`).join('');
@@ -3019,6 +3112,19 @@ HTML_CIERRE_USAR = r"""
     {% if t.musica %}<label class="check"><input type="checkbox" id="chMusica" checked> 🎵 Poner la música de la plantilla</label>{% endif %}
   </div>
 </div>
+
+{% if t.fondo.tipo == 'imagen' and t.fondo.fotos %}
+<h2>Fotos del fondo</h2>
+<div class="carta">
+  <style>.fotosFondo{display:flex;flex-direction:column;gap:8px;margin:8px 0}
+  .fotoF{display:flex;gap:8px;align-items:center;background:var(--campo);border:1px solid var(--linea);border-radius:10px;padding:6px}
+  .fotoF img{width:56px;height:42px;object-fit:cover;border-radius:6px;flex:0 0 auto}
+  .fotoF select{flex:1;min-width:0;margin:0}.fotoF .btn{flex:0 0 auto}</style>
+  <p class="nota" style="margin-top:0">Son las de la plantilla. Puedes cambiarlas, quitarlas o añadir más solo para este vídeo (la plantilla no cambia).</p>
+  <div class="fotosFondo" id="fotosUsar"></div>
+  <label>＋ Añadir fotos</label><input type="file" accept="image/*" multiple id="masFotos">
+</div>
+{% endif %}
 
 <h2>Datos</h2>
 <div id="filas"></div>
@@ -3092,7 +3198,7 @@ function filas(){ return [...document.querySelectorAll('#filas .fila-datos')].ma
 async function verPrevia(){
   const fd = new FormData(); fd.append('valores', JSON.stringify(filas()[0] || {}));
   fd.append('t', Math.min(T.duracion - 0.05, Math.max(0, ...T.cajas.map(c => +c.anim.entra + Math.max(+c.anim.ent_dur, c.anim.texto !== 'no' ? +c.anim.texto_dur : 0))) + 0.05));
-  const r = await fetch(URLP + '/fotograma', {method: 'POST', body: fd}); if(!r.ok) return;
+  anadirFotos(fd); const r = await fetch(URLP + '/fotograma', {method: 'POST', body: fd}); if(!r.ok) return;
   const img = $('previa'); img.src = URL.createObjectURL(await r.blob()); img.style.display = 'block';
   img.scrollIntoView({behavior: 'smooth', block: 'center'});
 }
@@ -3104,7 +3210,7 @@ function generar(){
   const btn = $('bVideo'); btn.disabled = true;
   const caja = $('resVideo');
   caja.innerHTML = `<div class="carta" style="margin-top:12px"><div class="estado">Subiendo vídeo… <b>0%</b></div><div class="barra"><b></b></div></div>`;
-  const xhr = new XMLHttpRequest(); xhr.open('POST', URLP + '/cierre');
+  anadirFotos(fd); const xhr = new XMLHttpRequest(); xhr.open('POST', URLP + '/cierre');
   xhr.upload.onprogress = e => { if(e.lengthComputable){ const p = Math.round(e.loaded / e.total * 100);
     caja.querySelector('.estado b').textContent = p + '%'; caja.querySelector('.barra b').style.width = p + '%'; } };
   xhr.onload = () => {
@@ -3136,6 +3242,44 @@ explicar(); anadirFila();
 """
 
 
+FOTOS_USAR_JS = r"""
+<script>{% raw %}
+const MOVS_U = [['auto', '🔀 Automático'], ['acercar', '🔎 Zoom in'], ['alejar', '🔍 Zoom out'], ['izq', '⬅ Panorámica izq.'],
+  ['der', '➡ Panorámica der.'], ['subir', '⬆ Hacia arriba'], ['bajar', '⬇ Hacia abajo'], ['no', '⏸ Quieta']];
+let fotosU = (T.fondo && T.fondo.tipo === 'imagen' && T.fondo.fotos) ? T.fondo.fotos.map(f => ({...f})) : [], fotosTocadas = false;
+function anadirFotos(fd){ if(fotosTocadas && fotosU.length) fd.append('fotos', JSON.stringify(fotosU)); }
+async function subirU(archivo){
+  const fd = new FormData(); fd.append('archivo', archivo);
+  const r = await fetch('/api/subir', {method: 'POST', body: fd}); const j = await r.json().catch(() => ({}));
+  if(!r.ok){ alert(j.error || 'No se pudo subir'); return null; } return j.archivo;
+}
+function tocarFotos(){ fotosTocadas = true; pintarFotosU(); if(typeof pedirPrevia === 'function') pedirPrevia(); }
+function pintarFotosU(){
+  const c = document.getElementById('fotosUsar'); if(!c) return;
+  c.innerHTML = fotosU.map((f, i) => `<div class="fotoF"><img src="/recurso/${f.imagen}" alt="">
+    <select data-u="${i}">${MOVS_U.map(([v, l]) => `<option value="${v}"${f.kb === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
+    <label class="btn mini borde" style="margin:0">🔄<input type="file" accept="image/*" data-c="${i}" style="display:none"></label>
+    ${fotosU.length > 1 ? `<button class="btn mini borde" type="button" data-q="${i}">✕</button>` : ''}</div>`).join('');
+  c.querySelectorAll('[data-u]').forEach(x => x.onchange = () => { fotosU[+x.dataset.u].kb = x.value; tocarFotos(); });
+  c.querySelectorAll('[data-q]').forEach(x => x.onclick = () => { fotosU.splice(+x.dataset.q, 1); tocarFotos(); });
+  c.querySelectorAll('[data-c]').forEach(x => x.onchange = async () => {
+    const f = x.files[0]; if(!f) return; avisar('Subiendo…'); const r = await subirU(f);
+    if(r){ fotosU[+x.dataset.c].imagen = r; tocarFotos(); avisar('✅ Foto cambiada'); } });
+  const m = document.getElementById('masFotos'); if(m) m.style.display = fotosU.length >= 8 ? 'none' : '';
+}
+const masF = document.getElementById('masFotos');
+if(masF) masF.onchange = async () => {
+  const lista = [...masF.files].slice(0, 8 - fotosU.length); if(!lista.length) return; avisar('Subiendo…');
+  for(const f of lista){ const r = await subirU(f); if(r) fotosU.push({imagen: r, kb: 'auto'}); }
+  masF.value = ''; tocarFotos(); avisar('✅ Fotos añadidas');
+};
+pintarFotosU();
+{% endraw %}</script>
+"""
+HTML_ANIM_USAR += FOTOS_USAR_JS
+HTML_CIERRE_USAR += FOTOS_USAR_JS
+
+
 HTML_EDITOR = r"""
 <style>
 main{padding-top:8px}
@@ -3146,8 +3290,13 @@ main{padding-top:8px}
 #zona{display:flex;justify-content:center}
 #esc{position:relative;z-index:0;isolation:isolate;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;
   background:repeating-conic-gradient(#cfcac2 0 25%,#ece8e1 0 50%) 50%/20px 20px;box-shadow:0 2px 12px rgba(0,0,0,.15)}
-#bgColor,#bgImg,#bgVelo{position:absolute;inset:0;pointer-events:none}
-#bgImg{background-size:cover;background-position:center}
+#bgColor,#bgImg,#bgImg2,#bgVelo{position:absolute;inset:0;pointer-events:none}
+#bgImg,#bgImg2{background-size:cover;background-position:center}
+.fotosFondo{display:flex;flex-direction:column;gap:8px;margin:8px 0}
+.fotoF{display:flex;gap:8px;align-items:center;background:var(--campo);border:1px solid var(--linea);border-radius:10px;padding:6px}
+.fotoF img{width:56px;height:42px;object-fit:cover;border-radius:6px;flex:0 0 auto}
+.fotoF select{flex:1;min-width:0;margin:0}
+.fotoF .btn{flex:0 0 auto}
 #bgVelo{background:#000}
 .el{position:absolute;touch-action:none;box-sizing:border-box;display:flex;flex-direction:column;cursor:move}
 .el .tx{width:100%;white-space:pre-line;overflow-wrap:normal;paint-order:stroke fill}
@@ -3219,7 +3368,7 @@ main{padding-top:8px}
   <button class="btn mini claro" type="button" onclick="panelEstilos()">✨ Estilos</button>{% endif %}
 </div>
 <div id="zona"><div id="esc" class="editando">
-  <div id="bgPruebaCaja"></div><div id="bgColor"></div><div id="bgImg"></div><div id="bgVelo"></div>
+  <div id="bgPruebaCaja"></div><div id="bgColor"></div><div id="bgImg"></div><div id="bgImg2"></div><div id="bgVelo"></div>
   <div class="guias" id="guias"></div>
   <div class="guia" id="guiaV"></div><div class="guia" id="guiaH"></div>
 </div></div>
@@ -3258,6 +3407,35 @@ const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto'
 let sel = null, pestana = 'texto', sucio = false, verGuias = guiasActivas();
 let tiempo = 0, reproduciendo = false;
 const ZOOM_KB = 1.15, GIRO = 120;
+const INT_KB = {suave: 1.08, medio: 1.15, marcado: 1.25}, KB_AUTO = ['acercar', 'izq', 'alejar', 'der', 'subir', 'bajar'], FUNDIDO_FOTOS = 0.8;
+const MOVS_FOTO = [['auto', '🔀 Automático variado'], ['acercar', '🔎 Zoom in (acercar)'], ['alejar', '🔍 Zoom out (alejar)'],
+  ['izq', '⬅ Panorámica a la izquierda'], ['der', '➡ Panorámica a la derecha'], ['subir', '⬆ Panorámica hacia arriba'],
+  ['bajar', '⬇ Panorámica hacia abajo'], ['no', '⏸ Quieta']];
+/* Qué fotos del fondo se ven en un instante (misma cuenta que el servidor) */
+function fotosVisibles(fo, t, dur){
+  const fs = fo.fotos || [], n = fs.length, res = []; if(!n) return res;
+  const L = dur / n, F = n > 1 ? Math.min(FUNDIDO_FOTOS, L / 3) : 0;
+  fs.forEach((f, i) => {
+    const ini = i === 0 ? 0 : i * L - F / 2, fin = i === n - 1 ? dur : (i + 1) * L + F / 2;
+    if((t >= ini && t <= fin) || (i === n - 1 && t > fin)){
+      const p = Math.min(1, Math.max(0, (t - ini) / Math.max(0.001, fin - ini)));
+      const alfa = (i === 0 || !res.length) ? 1 : Math.min(1, Math.max(0, (t - ini) / Math.max(0.001, F)));
+      res.push({img: f.imagen, kb: f.kb === 'auto' ? KB_AUTO[i % KB_AUTO.length] : f.kb, p, alfa});
+    }
+  });
+  return res;
+}
+function encuadre(kb, p, Z){
+  let z = Z, ux = 0, uy = 0; const a = (1 - 1 / Z) / 2;
+  if(kb === 'no') z = 1;
+  else if(kb === 'acercar') z = 1 + (Z - 1) * p;
+  else if(kb === 'alejar') z = Z - (Z - 1) * p;
+  else if(kb === 'izq') ux = -a + 2 * a * p;
+  else if(kb === 'der') ux = a - 2 * a * p;
+  else if(kb === 'subir') uy = -a + 2 * a * p;
+  else if(kb === 'bajar') uy = a - 2 * a * p;
+  return {z, ux, uy};
+}
 const easeOut = p => 1 - Math.pow(1 - p, 3);
 const easeBack = p => 1 + 2.70158 * Math.pow(p - 1, 3) + 1.70158 * Math.pow(p - 1, 2);
 function estadoCaja(a, t, dur){
@@ -3320,20 +3498,30 @@ function aplicarRevelado(d, c){
   const lim = a.texto === 'palabras' ? r.acum[n] : n;
   r.letras.forEach((sp, i) => { sp.style.visibility = i < lim ? '' : 'hidden'; });
 }
+function fondoFotos(){
+  /* Fondo de fotos de las animaciones: hasta dos capas a la vez (la que se va y la que entra con fundido) */
+  const capas = [$('bgImg'), $('bgImg2')], fo = T.fondo;
+  if(!ES_ANIM){ capas[1].style.backgroundImage = ''; return; }
+  const Ws = esc.clientWidth, Hs = esc.clientHeight, bs = Math.min(Ws, Hs);
+  const vis = fo.tipo === 'imagen' ? fotosVisibles(fo, tiempo, +T.duracion).slice(-2) : [];
+  const Z = INT_KB[fo.intensidad] || ZOOM_KB;
+  capas.forEach((el, j) => {
+    const r = vis[j];
+    if(!r){ el.style.backgroundImage = ''; el.dataset.src = ''; el.style.opacity = 0; el.style.transform = ''; return; }
+    if(el.dataset.src !== r.img){ el.style.backgroundImage = `url(/recurso/${r.img})`; el.dataset.src = r.img; }
+    const e = encuadre(r.kb, r.p, Z);
+    el.style.opacity = j === 0 ? 1 : r.alfa;
+    el.style.filter = fo.desenfoque > 0 ? `blur(${bs * fo.desenfoque / 200}px)` : '';
+    el.style.transform = `translate(${-e.ux * e.z * Ws}px, ${-e.uy * e.z * Hs}px) scale(${e.z})`;
+  });
+}
 function aplicarTiempo(){
   if(!ES_ANIM) return;
   if(ES_CIERRE) sincronizarCierre();
   const Ws = esc.clientWidth, Hs = esc.clientHeight, dur = +T.duracion, fo = T.fondo;
   esc.classList.toggle('pausa', !reproduciendo);
   if(fo.tipo === 'degradado' && fo.mov) $('bgColor').style.background = fondoCSS(fo, +fo.angulo + GIRO * tiempo / dur);
-  const bi = $('bgImg');
-  if(fo.tipo === 'imagen' && fo.imagen && fo.kenburns && fo.kenburns !== 'no'){
-    const p = Math.min(1, Math.max(0, tiempo / dur)); let z = ZOOM_KB, u = 0;
-    if(fo.kenburns === 'acercar') z = 1 + (ZOOM_KB - 1) * p;
-    else if(fo.kenburns === 'alejar') z = ZOOM_KB - (ZOOM_KB - 1) * p;
-    else { const a = (1 - 1 / z) / 2; u = fo.kenburns === 'izq' ? -a + 2 * a * p : a - 2 * a * p; }
-    bi.style.transform = `translate(${-u * z * Ws}px, 0) scale(${z})`;
-  } else bi.style.transform = '';
+  fondoFotos();
   esc.querySelectorAll('.el').forEach(d => {
     const c = T.cajas.find(x => x.id === d.dataset.id); if(!c) return;
     const e = estadoCaja(c.anim, tiempo, dur);
@@ -3454,10 +3642,13 @@ function dibujar(){
   if(ES_CIERRE){ videoCierre(); sincronizarCierre(); }
   const Ws = esc.clientWidth, Hs = esc.clientHeight, bs = Math.min(Ws, Hs);
   const fo = T.fondo;
-  const conImg = fo.tipo === 'imagen' && fo.imagen;
+  const conImg = fo.tipo === 'imagen' && (ES_ANIM ? (fo.fotos || []).length : fo.imagen);
   $('bgColor').style.background = fondoCSS(fo);
-  $('bgImg').style.backgroundImage = conImg ? `url(/recurso/${fo.imagen})` : '';
-  $('bgImg').style.filter = conImg && fo.desenfoque > 0 ? `blur(${bs * fo.desenfoque / 200}px)` : '';
+  if(ES_ANIM) fondoFotos();
+  else {
+    $('bgImg').style.backgroundImage = conImg ? `url(/recurso/${fo.imagen})` : '';
+    $('bgImg').style.filter = conImg && fo.desenfoque > 0 ? `blur(${bs * fo.desenfoque / 200}px)` : '';
+  }
   $('bgVelo').style.opacity = conImg ? fo.oscurecer / 100 : 0;
   $('bGuias').classList.toggle('on', verGuias);
   if(verGuias) pintarGuias($('guias'), T.formato, T.ancho, T.alto); else $('guias').innerHTML = '';
@@ -3773,12 +3964,21 @@ function panelFondo(pn){
   if(ES_ANIM && fo.tipo === 'degradado') h += campoHTML({k: 'mov', t: 'check', l2: 'Degradado en movimiento (va girando poco a poco)'});
   h += campoHTML({k: 'opacidad', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'});
   h += `<p class="nota">Por debajo de 100% el fondo es transparente (útil para ponerlo encima de un vídeo).</p>`;
-  if(fo.tipo === 'imagen'){
+  if(fo.tipo === 'imagen' && ES_ANIM){
+    fo.fotos = fo.fotos || [];
+    h += `<div class="bloque"><b>📷 Fotos del fondo</b><p class="nota">Pon una sola o varias (hasta 8): se reparten la duración y pasan de una a otra con un fundido. Cada una con su movimiento.</p>
+      <div class="fotosFondo">` + fo.fotos.map((f, i) => `<div class="fotoF"><img src="/recurso/${f.imagen}" alt="">
+        <select data-fi="${i}">${MOVS_FOTO.map(([v, l]) => `<option value="${v}"${f.kb === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
+        ${i > 0 ? `<button class="btn mini borde" type="button" data-fs="${i}" title="Subir">▲</button>` : ''}
+        <button class="btn mini borde" type="button" data-fq="${i}" title="Quitar">✕</button></div>`).join('') + `</div>
+      ${fo.fotos.length < 8 ? `<label>＋ Añadir fotos</label><input type="file" accept="image/*" multiple id="subirFotos">` : ''}
+      ${fo.fotos.length > 1 ? `<button class="btn mini borde" type="button" id="todasAuto">🔀 Todas en automático variado</button>` : ''}</div>`;
+    if(fo.fotos.length) h += campoHTML({k: 'intensidad', l: 'Fuerza del movimiento', t: 'select', o: [['suave', 'Suave'], ['medio', 'Media'], ['marcado', 'Marcada']]}) +
+      campoHTML({k: 'oscurecer', l: 'Oscurecer', t: 'range', min: 0, max: 95, u: '%'}) + campoHTML({k: 'desenfoque', l: 'Desenfocar', t: 'range', min: 0, max: 20, step: 0.5});
+  } else if(fo.tipo === 'imagen'){
     h += `<label>Imagen de fondo</label><input type="file" accept="image/*" id="subirFondo">`;
     if(fo.imagen) h += `<div class="acciones"><span class="chip">Imagen puesta</span><button class="btn mini borde" type="button" id="quitarFondo">Quitar imagen</button></div>` +
       campoHTML({k: 'oscurecer', l: 'Oscurecer', t: 'range', min: 0, max: 95, u: '%'}) + campoHTML({k: 'desenfoque', l: 'Desenfocar', t: 'range', min: 0, max: 20, step: 0.5});
-    if(ES_ANIM) h += campoHTML({k: 'kenburns', l: 'Movimiento de la foto (Ken Burns)', t: 'select',
-      o: [['no', 'Quieta'], ['acercar', '🔎 Acercar poco a poco'], ['alejar', '🔍 Alejar poco a poco'], ['izq', '⬅ Desplazar a la izquierda'], ['der', '➡ Desplazar a la derecha']]});
   }
   if(ES_ANIM) h += `<div class="bloque"><b>⏱ Duración de la animación</b><div class="fila"><div><input type="number" id="durT" min="1" max="60" step="0.5"></div><div class="nota" style="align-self:center">segundos (máx. 60)</div></div></div>`;
   pn.innerHTML = h;
@@ -3802,6 +4002,17 @@ function panelFondo(pn){
   const qcv = $('quitarCV'); if(qcv) qcv.onclick = () => { antes(); T.cierre_video = ''; T.cierre_video_dur = 0; despues(); videoCierre(); pintarPanel(); dibujar(); };
   const cvt = $('cvTextos'); if(cvt){ cvt.checked = T.cierre_video_textos !== false;
     cvt.onchange = () => { antes(); T.cierre_video_textos = cvt.checked; despues(); }; }
+  const sincF = () => { fo.imagen = fo.fotos.length ? fo.fotos[0].imagen : ''; fo.kenburns = fo.fotos.length ? fo.fotos[0].kb : 'no'; };
+  const sfs = $('subirFotos'); if(sfs) sfs.onchange = async e => {
+    const lista = [...e.target.files].slice(0, 8 - fo.fotos.length), nuevas = [];
+    for(const f of lista){ const r = await subir(f); if(r) nuevas.push({imagen: r, kb: 'auto'}); }
+    if(!nuevas.length) return;
+    antes(); fo.fotos.push(...nuevas); sincF(); despues(); dibujar(); pintarPanel(); };
+  pn.querySelectorAll('[data-fi]').forEach(x => x.onchange = () => { antes(); fo.fotos[+x.dataset.fi].kb = x.value; sincF(); despues(); dibujar(); });
+  pn.querySelectorAll('[data-fq]').forEach(x => x.onclick = () => { antes(); fo.fotos.splice(+x.dataset.fq, 1); sincF(); despues(); dibujar(); pintarPanel(); });
+  pn.querySelectorAll('[data-fs]').forEach(x => x.onclick = () => { const i = +x.dataset.fs; antes();
+    [fo.fotos[i - 1], fo.fotos[i]] = [fo.fotos[i], fo.fotos[i - 1]]; sincF(); despues(); dibujar(); pintarPanel(); });
+  const ta = $('todasAuto'); if(ta) ta.onclick = () => { antes(); fo.fotos.forEach(f => f.kb = 'auto'); sincF(); despues(); dibujar(); pintarPanel(); };
   const sf = $('subirFondo'); if(sf) sf.onchange = async e => { const r = await subir(e.target.files[0]); if(r){ antes(); fo.imagen = r; despues(); dibujar(); pintarPanel(); } };
   const q = $('quitarFondo'); if(q) q.onclick = () => { antes(); fo.imagen = ''; despues(); dibujar(); pintarPanel(); };
 }
@@ -3920,7 +4131,8 @@ function aplicarEstilo(clave){
     c.anim = Object.assign({}, c.anim, {entra: Math.round((e.inicio + i * e.paso) * 10) / 10, sale: 999, sal: 'ninguna',
       durante: 'nada', texto: 'no', texto_dur: 1.5}, fx);
   });
-  if(e.kb && T.fondo.tipo === 'imagen') T.fondo.kenburns = e.kb;
+  if(e.kb && T.fondo.tipo === 'imagen'){ T.fondo.kenburns = e.kb;
+    (T.fondo.fotos || []).forEach((f, i) => f.kb = T.fondo.fotos.length > 1 ? 'auto' : e.kb); }
   despues(); avisar('✅ Estilo aplicado');
   parar(); tiempo = 0; dibujar(); reproducir();
 }
