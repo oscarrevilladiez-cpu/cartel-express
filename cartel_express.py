@@ -38,7 +38,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.6.0"
+VERSION = "3.7.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -239,14 +239,15 @@ def caja_defecto(tipo="texto"):
         "sombra_x": 0.4, "sombra_y": 0.4, "sombra_blur": 0.8,
         "relleno_color": "#000000", "relleno_op": 0, "radio": 0, "margen": 0,
         "marco": 0, "marco_color": "#FFFFFF",
-        "opacidad": 100,
+        "opacidad": 100, "forma": "rect", "giro": 0,
         "anim": dict(ANIM_DEF),
     }
 
 
 ENUMS = {"tipo": ["texto", "imagen"], "campo": ["fijo", "texto", "fecha", "hora"],
          "alin_h": ["izquierda", "centro", "derecha"], "alin_v": ["arriba", "medio", "abajo"],
-         "ajuste": ["contener", "cubrir"], "fmt_fecha": ["largo", "corto", "numerico"]}
+         "ajuste": ["contener", "cubrir"], "fmt_fecha": ["largo", "corto", "numerico"],
+         "forma": ["rect", "elipse", "linea", "triangulo", "estrella", "flecha", "bocadillo"]}
 
 
 def caja(tipo="texto", **datos):
@@ -389,6 +390,9 @@ def limpiar_caja(d):
     c["h"] = max(0.5, c["h"])
     c["tam"] = min(60, max(0.3, c["tam"]))
     c["interlineado"] = min(4, max(0.5, c["interlineado"]))
+    c["giro"] = ((c["giro"] + 180) % 360) - 180
+    if c["tipo"] == "imagen" and c["forma"] not in ("rect", "elipse"):
+        c["forma"] = "rect"
     c["anim"] = limpiar_anim(d.get("anim"))
     return c
 
@@ -585,7 +589,10 @@ def mascara_redondeada(w, h, radio):
 def dibujar_caja(lienzo, c, valores, ejemplo):
     r = capa_de_caja(lienzo.size[0], lienzo.size[1], c, valores, ejemplo)
     if r:
-        componer(lienzo, r[0], r[1], r[2])
+        capa, x, y, (bx, by, bw, bh) = r
+        if abs(float(c.get("giro", 0))) > 0.01:
+            capa, x, y = rotar_capa(capa, x, y, bx + bw / 2, by + bh / 2, float(c["giro"]))
+        componer(lienzo, capa, x, y)
 
 
 def componer(destino, capa, x, y):
@@ -597,6 +604,60 @@ def componer(destino, capa, x, y):
         return
     trozo = capa if (x0, y0, x1, y1) == (x, y, x + capa.width, y + capa.height) else capa.crop((x0 - x, y0 - y, x1 - x, y1 - y))
     destino.alpha_composite(trozo, (x0, y0))
+
+
+def partes_forma(forma):
+    """Piezas de cada forma en % de la caja (0-100). Igual que en el editor (JavaScript)."""
+    if forma == "elipse":
+        return [("elipse", (0, 0, 100, 100))]
+    if forma == "triangulo":
+        return [("poli", [(50, 0), (100, 100), (0, 100)])]
+    if forma == "estrella":
+        pts = []
+        for i in range(10):
+            ang = math.radians(-90 + i * 36)
+            r = 50 if i % 2 == 0 else 19.1
+            pts.append((50 + r * math.cos(ang), 50 + r * math.sin(ang)))
+        return [("poli", pts)]
+    if forma == "flecha":
+        return [("poli", [(0, 30), (60, 30), (60, 5), (100, 50), (60, 95), (60, 70), (0, 70)])]
+    if forma == "bocadillo":
+        return [("elipse", (0, 0, 100, 80)), ("poli", [(22, 66), (12, 100), (44, 76)])]
+    return []
+
+
+def dibujar_forma(capa, forma, x, y, w, h, relleno, trazo, grosor):
+    """Dibuja la forma (relleno + contorno) en la capa; la caja ocupa x, y, w, h."""
+    P = lambda px, py: (x + w * px / 100, y + h * py / 100)
+    partes = partes_forma(forma)
+    lineas = Image.new("RGBA", capa.size, (0, 0, 0, 0))
+    rellenos = Image.new("RGBA", capa.size, (0, 0, 0, 0))
+    dl, dr = ImageDraw.Draw(lineas), ImageDraw.Draw(rellenos)
+    for tipo, datos in partes:
+        if tipo == "elipse":
+            x0, y0 = P(datos[0], datos[1])
+            x1, y1 = P(datos[2], datos[3])
+            if grosor > 0:
+                dl.ellipse((x0 - grosor / 2, y0 - grosor / 2, x1 + grosor / 2, y1 + grosor / 2), outline=trazo, width=int(grosor))
+            if relleno:
+                dr.ellipse((x0, y0, x1, y1), fill=relleno)
+        else:
+            pts = [P(px, py) for px, py in datos]
+            if grosor > 0:
+                dl.line(pts + pts[:2], fill=trazo, width=int(grosor), joint="curve")
+            if relleno:
+                dr.polygon(pts, fill=relleno)
+    capa.alpha_composite(Image.alpha_composite(lineas, rellenos))
+
+
+def rotar_capa(capa, rx, ry, cx, cy, giro):
+    """Gira una capa alrededor de (cx, cy) del lienzo. Devuelve (capa, x, y)."""
+    lcx, lcy = cx - rx, cy - ry
+    R = int(math.ceil(max(math.hypot(px - lcx, py - lcy) for px in (0, capa.width) for py in (0, capa.height)))) + 2
+    grande = Image.new("RGBA", (2 * R, 2 * R), (0, 0, 0, 0))
+    grande.paste(capa, (int(round(R - lcx)), int(round(R - lcy))))
+    grande = grande.rotate(-giro, resample=Image.BICUBIC, center=(R, R))
+    return grande, cx - R, cy - R
 
 
 def unidades_texto(texto, modo):
@@ -618,7 +679,10 @@ def capa_de_caja(Wc, Hc, c, valores, ejemplo, revelar=None):
     # --- preparar contenido ---
     marco = base * float(c.get("marco", 0)) / 100
     hay_forma = float(c["relleno_op"]) > 0 or marco > 0
-    pad += marco
+    forma = c.get("forma", "rect")
+    forma_especial = forma not in ("rect", "linea") and not (c["tipo"] == "imagen" and forma == "elipse")
+    if not forma_especial:
+        pad += marco
     texto = None
     if c["tipo"] == "texto":
         texto = texto_de_caja(c, valores, ejemplo)
@@ -646,14 +710,25 @@ def capa_de_caja(Wc, Hc, c, valores, ejemplo, revelar=None):
     lx, ly = bx - rx0, by - ry0                   # caja en coordenadas locales
     capa = Image.new("RGBA", (rw, rh), (0, 0, 0, 0))
 
-    # --- fondo de la caja ---
-    if float(c["relleno_op"]) > 0:
-        d = ImageDraw.Draw(capa)
-        d.rounded_rectangle((lx, ly, lx + bw, ly + bh), radius=radio,
-                            fill=rgb(c["relleno_color"]) + (int(255 * float(c["relleno_op"]) / 100),))
-    if marco > 0:
-        ImageDraw.Draw(capa).rounded_rectangle((lx, ly, lx + bw - 1, ly + bh - 1), radius=radio,
-                                               outline=rgb(c["marco_color"]) + (255,), width=max(1, int(round(marco))))
+    # --- fondo de la caja (rectángulo, elipse o forma) ---
+    color_relleno = rgb(c["relleno_color"]) + (int(255 * float(c["relleno_op"]) / 100),) if float(c["relleno_op"]) > 0 else None
+    elipse_img = c["tipo"] == "imagen" and forma == "elipse"
+    if forma_especial:
+        dibujar_forma(capa, forma, lx, ly, bw, bh, color_relleno, rgb(c["marco_color"]) + (255,),
+                      2 * max(1, int(round(marco))) if marco > 0 else 0)
+    else:
+        if color_relleno:
+            d = ImageDraw.Draw(capa)
+            if elipse_img:
+                d.ellipse((lx, ly, lx + bw, ly + bh), fill=color_relleno)
+            else:
+                d.rounded_rectangle((lx, ly, lx + bw, ly + bh), radius=radio, fill=color_relleno)
+        if marco > 0:
+            if elipse_img:
+                ImageDraw.Draw(capa).ellipse((lx, ly, lx + bw - 1, ly + bh - 1), outline=rgb(c["marco_color"]) + (255,), width=max(1, int(round(marco))))
+            else:
+                ImageDraw.Draw(capa).rounded_rectangle((lx, ly, lx + bw - 1, ly + bh - 1), radius=radio,
+                                                       outline=rgb(c["marco_color"]) + (255,), width=max(1, int(round(marco))))
 
     # --- imagen ---
     if c["tipo"] == "imagen" and c["imagen"] and (RECURSOS / c["imagen"]).exists():
@@ -670,7 +745,11 @@ def capa_de_caja(Wc, Hc, c, valores, ejemplo, revelar=None):
             px, py = lx + pad + (cw - im.width) * ax, ly + pad + (ch - im.height) * ay
         cont = Image.new("RGBA", (rw, rh), (0, 0, 0, 0))
         cont.paste(im, (int(round(px)), int(round(py))))
-        if radio > 0:
+        if elipse_img:
+            m = Image.new("L", (rw, rh), 0)
+            ImageDraw.Draw(m).ellipse((lx + marco, ly + marco, lx + bw - marco, ly + bh - marco), fill=255)
+            cont.putalpha(Image.composite(cont.getchannel("A"), Image.new("L", (rw, rh), 0), m))
+        elif radio > 0:
             m = Image.new("L", (rw, rh), 0)
             ImageDraw.Draw(m).rounded_rectangle((lx, ly, lx + bw, ly + bh), radius=radio, fill=255)
             a = cont.getchannel("A")
@@ -932,6 +1011,10 @@ class Escena:
                 visible.paste(L.crop((x0, y0, x1, y1)), (x0, y0))
                 L = visible
             x, y = rx, ry
+            giro = float(c.get("giro", 0))
+            if abs(giro) > 0.01:
+                L, x, y = rotar_capa(L, x, y, bx + bw / 2, by + bh / 2, giro)
+                rx, ry = x, y
             if abs(esc - 1) > 0.001:
                 cx, cy = bx + bw / 2, by + bh / 2
                 L = L.resize((max(1, int(round(L.width * esc))), max(1, int(round(L.height * esc)))), Image.BILINEAR)
@@ -2865,6 +2948,14 @@ main{padding-top:8px}
 .asa{display:none;position:absolute;right:-11px;bottom:-11px;width:24px;height:24px;border-radius:50%;
   background:var(--acento);border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);cursor:nwse-resize;z-index:60}
 .el.sel .asa{display:block}
+.rot{display:none;position:absolute;left:50%;top:-40px;width:28px;height:28px;margin-left:-14px;border-radius:50%;
+  background:#fff;border:2px solid var(--acento);color:var(--acento);font:700 16px/24px system-ui;text-align:center;
+  box-shadow:0 1px 4px rgba(0,0,0,.35);cursor:grab;z-index:61;touch-action:none}
+.rot::after{content:"";position:absolute;left:50%;top:26px;height:12px;border-left:2px solid var(--acento)}
+.el.sel .rot{display:block}
+.el > svg.fm{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:0}
+.el .tx{position:relative;z-index:1}
+.chip-giro{position:absolute;left:50%;top:-70px;transform:translateX(-50%);background:var(--tinta);color:#fff;font:700 12px system-ui;padding:3px 8px;border-radius:99px;display:none;z-index:62;white-space:nowrap}
 .guia{position:absolute;pointer-events:none;z-index:70;display:none}
 #guiaV{top:0;bottom:0;width:0;border-left:1px dashed #00E5FF}
 #guiaH{left:0;right:0;height:0;border-top:1px dashed #00E5FF}
@@ -2907,7 +2998,7 @@ main{padding-top:8px}
 <div class="herr">
   <button class="btn mini claro" type="button" onclick="anadir('texto')">＋ Texto</button>
   <button class="btn mini claro" type="button" onclick="anadir('imagen')">＋ Imagen</button>
-  <button class="btn mini claro" type="button" onclick="anadir('forma')">＋ Forma</button>
+  <button class="btn mini claro" type="button" onclick="panelFormas()">＋ Forma</button>
   <button class="btn mini borde" type="button" onclick="elegir(null)">🎨 Fondo</button>
   <button class="btn mini borde" type="button" id="bGuias" onclick="alternarGuias()">📐 Guías</button>
   <button class="btn mini borde" type="button" onclick="deshacer()">↶ Deshacer</button>
@@ -2979,6 +3070,25 @@ function estadoCaja(a, t, dur){
   else if(a.durante === 'zoom_lento') r.s *= 1 + 0.08 * Math.min(1, tt / Math.max(0.1, (final ? dur : s1) - e0));
   return r;
 }
+function partesForma(f){
+  if(f === 'elipse') return [{e: [0, 0, 100, 100]}];
+  if(f === 'triangulo') return [{p: [[50, 0], [100, 100], [0, 100]]}];
+  if(f === 'estrella'){ const p = []; for(let i = 0; i < 10; i++){ const a = (-90 + i * 36) * Math.PI / 180, r = i % 2 ? 19.1 : 50;
+    p.push([50 + r * Math.cos(a), 50 + r * Math.sin(a)]); } return [{p}]; }
+  if(f === 'flecha') return [{p: [[0, 30], [60, 30], [60, 5], [100, 50], [60, 95], [60, 70], [0, 70]]}];
+  if(f === 'bocadillo') return [{e: [0, 0, 100, 80]}, {p: [[22, 66], [12, 100], [44, 76]]}];
+  return [];
+}
+function svgForma(c, bs){
+  const relleno = c.relleno_op > 0 ? rgba(c.relleno_color, c.relleno_op / 100) : null;
+  const grosor = c.marco > 0 ? 2 * Math.max(1, Math.round(c.marco * bs / 100)) : 0;
+  const pieza = (q, extra) => q.e ? `<ellipse cx="${(q.e[0] + q.e[2]) / 2}" cy="${(q.e[1] + q.e[3]) / 2}" rx="${(q.e[2] - q.e[0]) / 2}" ry="${(q.e[3] - q.e[1]) / 2}" ${extra}/>`
+                                  : `<polygon points="${q.p.map(x => x.join(',')).join(' ')}" ${extra}/>`;
+  const partes = partesForma(c.forma);
+  const lineas = grosor ? partes.map(q => pieza(q, `fill="none" stroke="${c.marco_color}" stroke-width="${grosor}" stroke-linejoin="round" vector-effect="non-scaling-stroke"`)).join('') : '';
+  const rellenos = relleno ? partes.map(q => pieza(q, `fill="${relleno}"`)).join('') : '';
+  return `<svg class="fm" viewBox="0 0 100 100" preserveAspectRatio="none">${lineas}${rellenos}</svg>`;
+}
 function prepararRevelado(d, tx, c){
   /* Cada letra en su <span>: así se ocultan sin mover nada (igual que en el servidor) */
   const texto = tx.textContent; tx.textContent = '';
@@ -3015,9 +3125,10 @@ function aplicarTiempo(){
     const c = T.cajas.find(x => x.id === d.dataset.id); if(!c) return;
     const e = estadoCaja(c.anim, tiempo, dur);
     d.classList.toggle('fuera', !e);
-    if(!e){ d.style.opacity = reproduciendo ? 0 : ''; d.style.transform = ''; d.style.clipPath = ''; return; }
+    const giro = c.giro ? ` rotate(${c.giro}deg)` : '';
+    if(!e){ d.style.opacity = reproduciendo ? 0 : ''; d.style.transform = giro; d.style.clipPath = ''; return; }
     d.style.opacity = c.opacidad / 100 * e.op;
-    d.style.transform = `translate(${e.dx * Ws / 100}px, ${e.dy * Hs / 100}px) scale(${e.s})`;
+    d.style.transform = `translate(${e.dx * Ws / 100}px, ${e.dy * Hs / 100}px)${giro} scale(${e.s})`;
     d.style.clipPath = e.w < 1 ? `inset(0 ${(1 - e.w) * 100}% 0 0)` : '';
     aplicarRevelado(d, c);
   });
@@ -3130,8 +3241,13 @@ function dibujar(){
     d.style.left = c.x + '%'; d.style.top = c.y + '%'; d.style.width = c.w + '%'; d.style.height = c.h + '%';
     d.style.padding = (c.margen * bs / 100) + 'px';
     d.style.borderRadius = (c.radio * bs / 100) + 'px';
-    d.style.background = c.relleno_op > 0 ? rgba(c.relleno_color, c.relleno_op / 100) : 'transparent';
-    d.style.border = c.marco > 0 ? `${Math.max(1, c.marco * bs / 100)}px solid ${c.marco_color}` : 'none';
+    const especial = c.tipo === 'texto' && c.forma && c.forma !== 'rect' && c.forma !== 'linea';
+    const elipseImg = c.tipo === 'imagen' && c.forma === 'elipse';
+    d.style.background = !especial && c.relleno_op > 0 ? rgba(c.relleno_color, c.relleno_op / 100) : 'transparent';
+    d.style.border = !especial && c.marco > 0 ? `${Math.max(1, c.marco * bs / 100)}px solid ${c.marco_color}` : 'none';
+    if(elipseImg) d.style.borderRadius = '50%';
+    if(especial) d.insertAdjacentHTML('afterbegin', svgForma(c, bs));
+    d.style.transform = c.giro ? `rotate(${c.giro}deg)` : '';
     const forma = c.relleno_op > 0 || c.marco > 0;
     d.style.opacity = c.opacidad / 100;
     d.style.filter = c.sombra ? `drop-shadow(${c.sombra_x*bs/100}px ${c.sombra_y*bs/100}px ${c.sombra_blur*bs/100}px ${rgba(c.sombra_color, c.sombra_op/100)})` : 'none';
@@ -3164,12 +3280,35 @@ function dibujar(){
       } else ponerTam(Math.max(4, Math.round(Math.min(T.ancho, T.alto) * c.tam / 100)) * escala);
     }
     const asa = document.createElement('span'); asa.className = 'asa'; d.appendChild(asa);
+    const rot = document.createElement('span'); rot.className = 'rot'; rot.textContent = '⟳'; d.appendChild(rot);
+    const chip = document.createElement('span'); chip.className = 'chip-giro'; d.appendChild(chip);
+    girable(rot, chip, d, c);
     arrastrable(d, c);
   });
   pintarCapas();
   aplicarTiempo();
 }
 
+function girable(rot, chip, d, c){
+  rot.addEventListener('pointerdown', ev => {
+    ev.preventDefault(); ev.stopPropagation();
+    antes();
+    const r = d.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    rot.setPointerCapture(ev.pointerId);
+    chip.style.display = 'block';
+    const mover = e => {
+      let a = Math.atan2(e.clientY - cy, e.clientX - cx) * 180 / Math.PI + 90;
+      a = ((a + 180) % 360 + 360) % 360 - 180;
+      const iman = Math.round(a / 15) * 15; if(Math.abs(a - iman) < 4) a = iman;
+      c.giro = Math.round(a * 10) / 10;
+      chip.textContent = c.giro + '°';
+      if(ES_ANIM) aplicarTiempo(); else d.style.transform = c.giro ? `rotate(${c.giro}deg)` : '';
+    };
+    const fin = () => { rot.removeEventListener('pointermove', mover); rot.removeEventListener('pointerup', fin); rot.removeEventListener('pointercancel', fin);
+      chip.style.display = 'none'; despues(); dibujar(); pintarPanel(); };
+    rot.addEventListener('pointermove', mover); rot.addEventListener('pointerup', fin); rot.addEventListener('pointercancel', fin);
+  });
+}
 function arrastrable(d, c){
   d.addEventListener('pointerdown', ev => {
     ev.preventDefault(); ev.stopPropagation();
@@ -3292,6 +3431,11 @@ function pintarPanel(){
     h += campoHTML({k: 'opacidad', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'});
   }
   if(pestana === 'estilo'){
+    h += campoHTML({k: 'forma', l: 'Forma', t: 'select', o: img ? [['rect', '▭ Rectángulo'], ['elipse', '⬭ Círculo / elipse']]
+      : [['rect', '▭ Rectángulo'], ['elipse', '⬭ Círculo / elipse'], ['linea', '─ Línea'], ['triangulo', '△ Triángulo'],
+         ['estrella', '☆ Estrella'], ['flecha', '➜ Flecha'], ['bocadillo', '💬 Bocadillo']]});
+    if(!img && c.forma && c.forma !== 'rect' && c.forma !== 'linea' && !(c.relleno_op > 0 || c.marco > 0))
+      h += `<p class="nota">La forma se ve cuando le das <b>color de fondo</b> o <b>marco</b> (más abajo).</p>`;
     if(!img){
       h += `<div class="bloque" style="border:0;margin:0"><b>Espaciado</b>` +
         campoHTML({k: 'interlineado', l: 'Interlineado', t: 'range', min: 0.6, max: 2.5, step: 0.05}) +
@@ -3331,6 +3475,10 @@ function pintarPanel(){
     h += `<p class="nota">Deja un margen del 5% con el borde.</p>`;
     h += fila(campoHTML({k: 'x', l: 'X (%)', t: 'num'}), campoHTML({k: 'y', l: 'Y (%)', t: 'num'}));
     h += fila(campoHTML({k: 'w', l: 'Ancho (%)', t: 'num'}), campoHTML({k: 'h', l: 'Alto (%)', t: 'num'}));
+    h += campoHTML({k: 'giro', l: 'Giro', t: 'range', min: -180, max: 180, step: 1, u: '°'}) +
+      `<div class="acciones" style="margin-top:6px"><button class="btn mini borde" type="button" data-g="-15">↺ −15°</button>
+       <button class="btn mini borde" type="button" data-g="0">Recto (0°)</button><button class="btn mini borde" type="button" data-g="15">↻ +15°</button></div>
+       <p class="nota">También puedes girarla con el tirador ⟳ que aparece encima de la caja seleccionada.</p>`;
     h += `<label>Capas</label><div class="acciones" style="margin-top:0">
       <button class="btn mini borde" type="button" data-capa="frente">⤒ Al frente</button><button class="btn mini borde" type="button" data-capa="subir">↑ Subir</button>
       <button class="btn mini borde" type="button" data-capa="bajar">↓ Bajar</button><button class="btn mini borde" type="button" data-capa="fondo">⤓ Al fondo</button></div>`;
@@ -3348,8 +3496,10 @@ function pintarPanel(){
       if(!hf.checked && c.anim.sal === 'ninguna') c.anim.sal = 'fundido'; despues(); pintarPanel(); dibujar(); };
     $('entraAqui').onclick = () => { antes(); c.anim.entra = Math.round(tiempo * 10) / 10; despues(); pintarPanel(); dibujar(); };
     $('verCaja').onclick = () => { parar(); tiempo = Math.max(0, c.anim.entra - 0.3); reproducir(); };
-  } else enlazar(pn, c, ['campo', 'auto', 'sombra']);
+  } else enlazar(pn, c, ['campo', 'auto', 'sombra', 'forma']);
   pn.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { pestana = b.dataset.tab; pintarPanel(); });
+  pn.querySelectorAll('[data-g]').forEach(b => b.onclick = () => { antes(); const g = +b.dataset.g;
+    c.giro = g === 0 ? 0 : ((Math.round((c.giro || 0) + g) + 180) % 360 + 360) % 360 - 180; despues(); pintarPanel(); dibujar(); });
   pn.querySelectorAll('[data-tg]').forEach(b => { const k = b.dataset.tg; b.classList.toggle('on', !!c[k]);
     b.onclick = () => { antes(); c[k] = !c[k]; despues(); pintarPanel(); dibujar(); }; });
   pn.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { antes(); const [i, j] = b.dataset.p.split(',').map(Number);
@@ -3420,7 +3570,19 @@ function ponerPrueba(archivo){
   el.id = 'bgPrueba'; el.src = url; el.style.display = 'block'; caja.appendChild(el);
   if(el.play) el.play().catch(() => {});
 }
-function anadir(tipo){
+const FORMAS = [['rect', '▭', 'Rectángulo'], ['elipse', '⬭', 'Círculo'], ['linea', '─', 'Línea'], ['triangulo', '△', 'Triángulo'],
+                ['estrella', '☆', 'Estrella'], ['flecha', '➜', 'Flecha'], ['bocadillo', '💬', 'Bocadillo']];
+function panelFormas(){
+  sel = null; pintarCapas(); dibujar();
+  const pn = $('panel');
+  pn.innerHTML = `<b style="font-size:16px">＋ Añadir forma</b><p class="nota">Después puedes cambiarle el color, el marco, el giro y escribir texto dentro.</p>
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px">` +
+    FORMAS.map(([k, ic, n]) => `<button type="button" class="btn borde" data-f="${k}" style="flex-direction:column;padding:12px 4px;gap:4px"><span style="font-size:26px">${ic}</span><span style="font-size:12px">${n}</span></button>`).join('') +
+    `</div><div class="acciones" style="margin-top:14px"><button class="btn mini borde" type="button" onclick="elegir(null)">← Volver al fondo</button></div>`;
+  pn.querySelectorAll('[data-f]').forEach(b => b.onclick = () => anadir('forma', b.dataset.f));
+  pn.scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+function anadir(tipo, formaElegida){
   antes();
   const esForma = tipo === 'forma'; if(esForma) tipo = 'texto';
   const c = {id: nid(), tipo, nombre: esForma ? 'Forma' : tipo === 'imagen' ? 'Imagen' : 'Texto', campo: 'fijo', texto: tipo === 'texto' && !esForma ? 'Texto nuevo' : '', fmt_fecha: 'largo',
@@ -3428,7 +3590,18 @@ function anadir(tipo){
     interlineado: 1.15, espaciado: 0, palabras: 0, negrita: true, cursiva: false, mayus: false, alin_h: 'centro', alin_v: 'medio', color: '#FFFFFF',
     borde: 0, borde_color: '#000000', sombra: false, sombra_color: '#000000', sombra_op: 70, sombra_x: 0.4, sombra_y: 0.4, sombra_blur: 0.8,
     relleno_color: esForma ? '#E8552D' : '#000000', relleno_op: esForma ? 100 : 0, radio: 0, margen: 0, marco: 0, marco_color: '#FFFFFF', opacidad: 100,
-    anim: {entra: ES_ANIM ? Math.round(tiempo * 10) / 10 : 0, sale: 999, ent: 'fundido', ent_dur: 0.6, sal: 'ninguna', sal_dur: 0.5, durante: 'nada', texto: 'no', texto_dur: 1.5}};
+    anim: {entra: ES_ANIM ? Math.round(tiempo * 10) / 10 : 0, sale: 999, ent: 'fundido', ent_dur: 0.6, sal: 'ninguna', sal_dur: 0.5, durante: 'nada', texto: 'no', texto_dur: 1.5},
+    forma: esForma ? (formaElegida || 'rect') : 'rect', giro: 0};
+  if(esForma){
+    const cuadrado = w => Math.round(w * T.ancho / T.alto * 10) / 10;   // mismo ancho y alto en píxeles
+    const f = c.forma;
+    if(f === 'linea'){ c.w = 60; c.h = Math.max(0.4, Math.round(0.6 * Math.min(T.ancho, T.alto) / T.alto * 10) / 10); c.relleno_color = '#FFFFFF'; }
+    else if(['elipse', 'triangulo', 'estrella'].includes(f)){ c.w = 30; c.h = cuadrado(30); c.x = 35; }
+    else if(f === 'flecha'){ c.w = 40; c.h = cuadrado(20); c.x = 30; }
+    else if(f === 'bocadillo'){ c.w = 60; c.h = cuadrado(40); c.x = 20; c.relleno_color = '#FFFFFF'; c.marco = 0.6; c.marco_color = '#000000';
+      c.texto = '¡Texto!'; c.color = '#000000'; c.margen = 4; c.alin_v = 'arriba'; c.nombre = 'Bocadillo'; }
+    if(f !== 'rect') c.nombre = c.nombre === 'Forma' ? ({elipse: 'Círculo', linea: 'Línea', triangulo: 'Triángulo', estrella: 'Estrella', flecha: 'Flecha'}[f] || 'Forma') : c.nombre;
+  }
   T.cajas.push(c); despues(); pestana = esForma ? 'estilo' : tipo === 'imagen' ? 'imagen' : 'texto'; elegir(c.id);
   $('panel').scrollIntoView({behavior: 'smooth', block: 'start'});
 }
