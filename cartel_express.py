@@ -38,7 +38,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.7.0"
+VERSION = "3.7.1"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -2982,7 +2982,8 @@ main{padding-top:8px}
 .linea .fl{display:flex;align-items:center;gap:8px;height:26px}
 .linea .nm{width:92px;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;color:var(--suave)}
 .linea .fl.on .nm{color:var(--acento)}
-.linea .pista{position:relative;flex:1;height:14px;background:#F1EEE9;border-radius:7px;cursor:pointer}
+.linea .pista{position:relative;flex:1;height:14px;background:#F1EEE9;border-radius:7px;cursor:pointer;touch-action:none}
+.transporte input[type=range]{height:32px}
 .linea .bar{position:absolute;top:0;bottom:0;background:#CFC9C0;border-radius:7px}
 .linea .fl.on .bar{background:var(--acento)}
 .linea .bar i{position:absolute;top:0;bottom:0;background:rgba(0,0,0,.18)}
@@ -3133,8 +3134,11 @@ function aplicarTiempo(){
     aplicarRevelado(d, c);
   });
   $('barraT').value = tiempo; $('tiempoT').textContent = tiempo.toFixed(1).replace('.', ',') + ' s';
+  if(_sinLinea){ document.querySelectorAll('#linea .cab').forEach(x => x.style.left = (tiempo / dur * 100) + '%'); return; }
   pintarLinea();
 }
+let _sinLinea = false;
+function aplicarTiempoSinLinea(){ _sinLinea = true; try{ aplicarTiempo(); } finally { _sinLinea = false; } }
 function pintarLinea(){
   const dur = +T.duracion, cont = $('linea'); if(!cont) return;
   cont.innerHTML = T.cajas.map(c => { const a = c.anim, ini = Math.min(dur, a.entra), fin = Math.min(dur, a.sale);
@@ -3146,8 +3150,17 @@ function pintarLinea(){
         <div class="cab" style="left:${tiempo / dur * 100}%"></div></div></div>`; }).join('');
   cont.querySelectorAll('.fl').forEach(f => {
     f.querySelector('.nm').onclick = () => elegir(f.dataset.id);
-    f.querySelector('.pista').onclick = ev => { const r = ev.currentTarget.getBoundingClientRect();
-      parar(); tiempo = Math.min(dur, Math.max(0, (ev.clientX - r.left) / r.width * dur)); aplicarTiempo(); };
+    const pista = f.querySelector('.pista');
+    pista.addEventListener('pointerdown', ev => {
+      ev.preventDefault();
+      const r = pista.getBoundingClientRect();
+      if(reproduciendo){ reproduciendo = false; cancelAnimationFrame(_raf); $('bPlay').textContent = '▶'; const au = $('audioPrevia'); if(au) au.pause(); }
+      const ir = e => { tiempo = Math.min(dur - 0.001, Math.max(0, (e.clientX - r.left) / r.width * dur)); aplicarTiempoSinLinea(); };
+      ir(ev);
+      const mover = e => ir(e);
+      const fin = () => { window.removeEventListener('pointermove', mover); window.removeEventListener('pointerup', fin); window.removeEventListener('pointercancel', fin); aplicarTiempo(); };
+      window.addEventListener('pointermove', mover); window.addEventListener('pointerup', fin); window.addEventListener('pointercancel', fin);
+    });
   });
 }
 let _raf = null, _t0 = 0, _tIni = 0;
@@ -3690,7 +3703,7 @@ window.addEventListener('resize', pedirDibujo);
 window.addEventListener('beforeunload', e => { if(sucio){ e.preventDefault(); e.returnValue = ''; } });
 if(ES_ANIM){
   const b = $('barraT'); b.max = T.duracion;
-  b.oninput = () => { parar(); tiempo = parseFloat(b.value); aplicarTiempo(); };
+  b.oninput = () => { const v = parseFloat(b.value); parar(); tiempo = v; aplicarTiempo(); };
   tiempo = Math.min(T.duracion - 0.01, Math.max(0, ...T.cajas.map(c => +c.anim.entra + Math.max(+c.anim.ent_dur, c.anim.texto && c.anim.texto !== 'no' ? +c.anim.texto_dur : 0))) + 0.05);
 }
 dibujar(); pintarPanel();
