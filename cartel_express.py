@@ -40,7 +40,7 @@ from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageEnhance, ImageFil
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.12.0"
+VERSION = "3.12.1"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -3695,15 +3695,15 @@ main{padding-top:8px}
 .el.vacia{outline:1px dashed rgba(255,255,255,.6);outline-offset:-1px}
 .el.vacia::after{content:attr(data-n);position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,.8);font:600 11px system-ui;text-shadow:0 0 3px #000}
 #esc.editando .el{outline:1px dashed rgba(255,255,255,.35);outline-offset:0}
-.el.sel{outline:2px solid var(--acento)!important;z-index:50}
+#marco{position:absolute;display:none;z-index:55;outline:2px solid var(--acento);box-sizing:border-box;touch-action:none;cursor:move;background:transparent}
 .asa{display:none;position:absolute;right:-11px;bottom:-11px;width:24px;height:24px;border-radius:50%;
   background:var(--acento);border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);cursor:nwse-resize;z-index:60}
-.el.sel .asa{display:block}
+#marco .asa{display:block}
 .rot{display:none;position:absolute;left:50%;top:-40px;width:28px;height:28px;margin-left:-14px;border-radius:50%;
   background:#fff;border:2px solid var(--acento);color:var(--acento);font:700 16px/24px system-ui;text-align:center;
   box-shadow:0 1px 4px rgba(0,0,0,.35);cursor:grab;z-index:61;touch-action:none}
 .rot::after{content:"";position:absolute;left:50%;top:26px;height:12px;border-left:2px solid var(--acento)}
-.el.sel .rot{display:block}
+#marco .rot{display:block}
 .el > svg.fm{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:0}
 .el .tx{position:relative;z-index:1}
 .chip-giro{position:absolute;left:50%;top:-70px;transform:translateX(-50%);background:var(--tinta);color:#fff;font:700 12px system-ui;padding:3px 8px;border-radius:99px;display:none;z-index:62;white-space:nowrap}
@@ -3793,6 +3793,17 @@ const ES_CIERRE = {{ 'true' if t.tipo == 'cierre' else 'false' }};
 <script>{% raw %}
 const $ = id => document.getElementById(id);
 const esc = $('esc');
+/* Marco de selección: va por encima de todo, pero la caja elegida se queda en su capa (así no tapa a las de arriba) */
+const marco = document.createElement('div'); marco.id = 'marco';
+marco.innerHTML = '<span class="asa"></span><span class="rot">⟳</span><span class="chip-giro"></span>';
+esc.appendChild(marco);
+const elSel = () => sel ? esc.querySelector(`.el[data-id="${sel}"]`) : null;
+function syncMarco(){
+  const d = elSel();
+  if(!d){ marco.style.display = 'none'; return; }
+  marco.style.display = 'block';
+  for(const k of ['left', 'top', 'width', 'height', 'transform']) marco.style[k] = d.style[k];
+}
 const DIAS = ['lunes','martes','miércoles','jueves','viernes','sábado','domingo'];
 const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
 let sel = null, pestana = 'texto', sucio = false, verGuias = guiasActivas();
@@ -3961,6 +3972,7 @@ function aplicarTiempo(){
     d.style.clipPath = e.w < 1 ? `inset(0 ${(1 - e.w) * 100}% 0 0)` : '';
     aplicarRevelado(d, c);
   });
+  syncMarco();
   $('barraT').value = tiempo; $('tiempoT').textContent = tiempo.toFixed(1).replace('.', ',') + ' s';
   if(_sinLinea){ document.querySelectorAll('#linea .cab').forEach(x => x.style.left = (tiempo / dur * 100) + '%'); return; }
   pintarLinea();
@@ -4124,19 +4136,17 @@ function dibujar(){
         ponerTam(mejor * escala);
       } else ponerTam(Math.max(4, Math.round(Math.min(T.ancho, T.alto) * c.tam / 100)) * escala);
     }
-    const asa = document.createElement('span'); asa.className = 'asa'; d.appendChild(asa);
-    const rot = document.createElement('span'); rot.className = 'rot'; rot.textContent = '⟳'; d.appendChild(rot);
-    const chip = document.createElement('span'); chip.className = 'chip-giro'; d.appendChild(chip);
-    girable(rot, chip, d, c);
     arrastrable(d, c);
   });
   pintarCapas();
   aplicarTiempo();
+  syncMarco();
 }
 
-function girable(rot, chip, d, c){
+function girable(rot, chip){
   rot.addEventListener('pointerdown', ev => {
     ev.preventDefault(); ev.stopPropagation();
+    const c = T.cajas.find(x => x.id === sel), d = elSel(); if(!c || !d) return;
     antes();
     const r = d.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
     rot.setPointerCapture(ev.pointerId);
@@ -4148,6 +4158,7 @@ function girable(rot, chip, d, c){
       c.giro = Math.round(a * 10) / 10;
       chip.textContent = c.giro + '°';
       if(ES_ANIM) aplicarTiempo(); else d.style.transform = c.giro ? `rotate(${c.giro}deg)` : '';
+      syncMarco();
     };
     const fin = () => { rot.removeEventListener('pointermove', mover); rot.removeEventListener('pointerup', fin); rot.removeEventListener('pointercancel', fin);
       chip.style.display = 'none'; despues(); dibujar(); pintarPanel(); };
@@ -4158,11 +4169,22 @@ function arrastrable(d, c){
   d.addEventListener('pointerdown', ev => {
     ev.preventDefault(); ev.stopPropagation();
     if(sel !== c.id) elegir(c.id, false);
+    moverCaja(ev, c, d, d);
+  });
+}
+marco.addEventListener('pointerdown', ev => {
+  if(ev.target.classList.contains('rot')) return;
+  ev.preventDefault(); ev.stopPropagation();
+  const c = T.cajas.find(x => x.id === sel), d = elSel(); if(c && d) moverCaja(ev, c, d, marco);
+});
+girable(marco.querySelector('.rot'), marco.querySelector('.chip-giro'));
+function moverCaja(ev, c, d, cap){
+  {
     antes();
     const Ws = esc.clientWidth, Hs = esc.clientHeight;
     const redim = ev.target.classList.contains('asa');
     const sx = ev.clientX, sy = ev.clientY, x0 = c.x, y0 = c.y, w0 = c.w, h0 = c.h;
-    d.setPointerCapture(ev.pointerId);
+    cap.setPointerCapture(ev.pointerId);
     const mover = e => {
       const dx = (e.clientX - sx) / Ws * 100, dy = (e.clientY - sy) / Hs * 100;
       let gv = null, gh = null;
@@ -4176,22 +4198,23 @@ function arrastrable(d, c){
         c.x = r1(lim(nx, -100, 100)); c.y = r1(lim(ny, -100, 100));
         d.style.left = c.x + '%'; d.style.top = c.y + '%';
       }
+      syncMarco();
       $('guiaV').style.display = gv === null ? 'none' : 'block'; $('guiaV').style.left = gv + '%';
       $('guiaH').style.display = gh === null ? 'none' : 'block'; $('guiaH').style.top = gh + '%';
     };
     const fin = () => {
-      d.removeEventListener('pointermove', mover); d.removeEventListener('pointerup', fin); d.removeEventListener('pointercancel', fin);
+      cap.removeEventListener('pointermove', mover); cap.removeEventListener('pointerup', fin); cap.removeEventListener('pointercancel', fin);
       $('guiaV').style.display = $('guiaH').style.display = 'none'; despues(); dibujar(); pintarPanel();
     };
-    d.addEventListener('pointermove', mover); d.addEventListener('pointerup', fin); d.addEventListener('pointercancel', fin);
-  });
+    cap.addEventListener('pointermove', mover); cap.addEventListener('pointerup', fin); cap.addEventListener('pointercancel', fin);
+  }
 }
-esc.addEventListener('pointerdown', ev => { if(!ev.target.closest('.el')) elegir(null); });
+esc.addEventListener('pointerdown', ev => { if(!ev.target.closest('.el') && !ev.target.closest('#marco')) elegir(null); });
 
 function elegir(id, redibujar = true){
   sel = id; esc.querySelectorAll('.el').forEach(e => e.classList.toggle('sel', e.dataset.id === id));
   if(id){ const c = T.cajas.find(x => x.id === id); if(c && c.tipo === 'imagen' && pestana === 'texto') pestana = 'imagen'; if(c && c.tipo === 'texto' && pestana === 'imagen') pestana = 'texto'; }
-  pintarCapas(); pintarPanel(); if(redibujar) dibujar();
+  pintarCapas(); pintarPanel(); if(redibujar) dibujar(); else syncMarco();
 }
 function pintarCapas(){
   const l = $('capas'); l.innerHTML = '';
