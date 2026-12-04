@@ -40,7 +40,7 @@ from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageEnhance, ImageFil
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.13.1"
+VERSION = "3.14.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -329,7 +329,463 @@ def fondo_defecto(tipo_pieza="cartel"):
             "fotos": [], "intensidad": "suave", "efectos": []}
 
 
-def pieza_nueva(formato="v916", ancho=None, alto=None, nombre=None, tipo="cartel"):
+# ============================================================
+#  PLANTILLAS DE SALIDA (galería al crear una pieza)
+# ============================================================
+# Las medidas van en % del lienzo, pensadas en vertical; se adaptan solas a cualquier formato.
+# Las formas "cuadradas" (círculos, estrellas…) se indican con _cuad(cx, cy, tamaño en % del lado corto).
+ROSA, CIAN, AMARILLO, NEGRO, BLANCO, ROJO = "#FF2E88", "#00E5FF", "#FFD400", "#111111", "#FFFFFF", "#E63946"
+CREMA, GRANATE, DORADO, NARANJA, MORADO = "#F4EBD9", "#5A0F1C", "#D4AF37", "#FF7A1A", "#2A0845"
+
+
+def _t(nombre, texto, x, y, w, h, campo="fijo", **kw):
+    kw.setdefault("negrita", True)
+    kw.setdefault("tam", 30)
+    return caja("texto", nombre=nombre, campo=campo, texto=texto, x=x, y=y, w=w, h=h, **kw)
+
+
+def _titulo(x, y, w, h, texto="TÍTULO DEL ESPECTÁCULO", **kw):
+    kw.setdefault("mayus", True)
+    kw.setdefault("tam", 40)
+    return _t("Título", texto, x, y, w, h, campo="texto", **kw)
+
+
+def _sub(x, y, w, h, texto="Con artistas invitados", **kw):
+    kw.setdefault("negrita", False)
+    kw.setdefault("tam", 12)
+    return _t("Subtítulo", texto, x, y, w, h, campo="texto", **kw)
+
+
+def _fecha(x, y, w, h, **kw):
+    kw.setdefault("mayus", True)
+    kw.setdefault("tam", 14)
+    return _t("Fecha", "", x, y, w, h, campo="fecha", **kw)
+
+
+def _hora(x, y, w, h, **kw):
+    kw.setdefault("tam", 10)
+    return _t("Hora", "", x, y, w, h, campo="hora", **kw)
+
+
+def _lugar(x, y, w, h, texto="Nombre de la sala · Ciudad", **kw):
+    kw.setdefault("negrita", False)
+    kw.setdefault("tam", 9)
+    return _t("Lugar", texto, x, y, w, h, campo="texto", **kw)
+
+
+def _entradas(x, y, w, h, texto="Entradas en taquilla y online", **kw):
+    kw.setdefault("negrita", False)
+    return _t("Entradas", texto, x, y, w, h, campo="texto", **kw)
+
+
+def _forma(nombre, forma, x, y, w, h, color, op=100, **kw):
+    return caja("texto", nombre=nombre, campo="fijo", texto="", forma=forma, x=x, y=y, w=w, h=h,
+                relleno_color=color, relleno_op=op, **kw)
+
+
+def _img(nombre, x, y, w, h, **kw):
+    return caja("imagen", nombre=nombre, x=x, y=y, w=w, h=h, **kw)
+
+
+def _cuad(c, cx, cy, s):
+    c["_cuad"] = (cx, cy, s)
+    return c
+
+
+def _a(c, ent="fundido", entra=0.0, dur=0.6, **kw):
+    c["anim"] = dict(ANIM_DEF, ent=ent, entra=entra, ent_dur=dur, **kw)
+    return c
+
+
+def _fondo(tipo="color", color=NEGRO, color2="#333333", angulo=180, **kw):
+    return dict(tipo=tipo, color=color, color2=color2, angulo=angulo, **kw)
+
+
+# ---------------- CARTELES ----------------
+def pl_neon():
+    return _fondo("degradado", "#07010F", MORADO, 180), [
+        _forma("Línea arriba", "linea", 10, 9, 80, 0.5, CIAN),
+        _t("Presenta", "STAND UP COMEDY", 10, 11, 80, 5, color=CIAN, fuente="bahn", espaciado=0.25),
+        _titulo(6, 18, 88, 26, fuente="impact", color=ROSA, sombra=True, sombra_color=ROSA, sombra_op=90, sombra_x=0, sombra_y=0, sombra_blur=2.5),
+        _sub(10, 45, 80, 6, color=BLANCO, fuente="bahn"),
+        _forma("Línea abajo", "linea", 10, 54, 80, 0.5, CIAN),
+        _fecha(8, 58, 84, 8, color=AMARILLO, fuente="impact"),
+        _hora(25, 66, 50, 6, color=AMARILLO, fuente="bahn"),
+        _lugar(8, 73, 84, 5, color=BLANCO),
+        _img("Logo", 35, 84, 30, 10),
+    ]
+
+
+def pl_comic():
+    return _fondo("color", AMARILLO), [
+        _cuad(_forma("Explosión", "estrella", 0, 0, 0, 0, ROJO, marco=0.8, marco_color=NEGRO, giro=-8), 50, 30, 92),
+        _titulo(14, 20, 72, 20, fuente="impact", color=BLANCO, borde=10, borde_color=NEGRO, giro=-8),
+        _forma("Bocadillo", "bocadillo", 8, 55, 84, 22, BLANCO, marco=0.6, marco_color=NEGRO, margen=3),
+        _fecha(14, 57, 72, 7, color=NEGRO, fuente="comic"),
+        _hora(14, 64, 72, 5, color=NEGRO, fuente="comic"),
+        _lugar(5, 82, 90, 5, color=NEGRO, fuente="comic", negrita=True),
+        _img("Logo", 36, 89, 28, 8),
+    ]
+
+
+def pl_cine():
+    return _fondo("color", "#0B0B0B"), [
+        _forma("Marco", "rect", 5, 4, 90, 92, NEGRO, 0, marco=0.4, marco_color=DORADO),
+        _t("Presenta", "LA PRODUCTORA PRESENTA", 10, 10, 80, 4, color=DORADO, fuente="georgia", negrita=False, espaciado=0.3),
+        _titulo(10, 22, 80, 24, fuente="georgia", color="#F3E5AB", espaciado=0.05),
+        _forma("Separador", "linea", 35, 49, 30, 0.4, DORADO),
+        _sub(12, 52, 76, 6, color="#F3E5AB", fuente="georgia", cursiva=True),
+        _fecha(10, 66, 80, 6, color=DORADO, fuente="georgia"),
+        _hora(25, 72, 50, 4.5, color=DORADO, fuente="georgia", negrita=False),
+        _lugar(10, 78, 80, 4.5, color="#F3E5AB", fuente="georgia"),
+        _img("Logo", 38, 86, 24, 7),
+    ]
+
+
+def pl_minimal():
+    return _fondo("color", CREMA), [
+        _forma("Barra", "rect", 8, 8, 12, 1.2, ROJO),
+        _titulo(8, 12, 84, 34, fuente="arialblack", color=NEGRO, alin_h="izquierda", alin_v="arriba", interlineado=1.0),
+        _sub(8, 47, 84, 6, color=NEGRO, alin_h="izquierda"),
+        _fecha(8, 70, 60, 7, color=ROJO, fuente="arialblack", alin_h="izquierda", fmt_fecha="corto"),
+        _hora(8, 77, 40, 5, color=NEGRO, alin_h="izquierda"),
+        _lugar(8, 83, 60, 5, color=NEGRO, alin_h="izquierda"),
+        _img("Logo", 70, 82, 22, 10, alin_h="derecha"),
+    ]
+
+
+def pl_pop():
+    return _fondo("color", CIAN), [
+        _cuad(_forma("Círculo rosa", "elipse", 0, 0, 0, 0, ROSA), 78, 18, 55),
+        _cuad(_forma("Círculo amarillo", "elipse", 0, 0, 0, 0, AMARILLO), 18, 72, 60),
+        _titulo(6, 28, 88, 24, fuente="impact", color=BLANCO, borde=12, borde_color=NEGRO, sombra=True, sombra_color=NEGRO, sombra_op=100, sombra_x=0.8, sombra_y=0.8, sombra_blur=0),
+        _sub(10, 53, 80, 6, color=NEGRO, fuente="arialblack", negrita=True),
+        _forma("Etiqueta", "rect", 20, 63, 60, 13, NEGRO, radio=2),
+        _fecha(22, 64, 56, 6.5, color=AMARILLO, fuente="impact"),
+        _hora(30, 70.5, 40, 4.5, color=BLANCO),
+        _lugar(8, 80, 84, 5, color=NEGRO, negrita=True),
+        _img("Logo", 38, 88, 24, 8),
+    ]
+
+
+def pl_retro():
+    return _fondo("degradado", "#FF9F1C", "#E4405F", 180), [
+        _cuad(_forma("Sol", "elipse", 0, 0, 0, 0, AMARILLO), 50, 34, 62),
+        _forma("Franja 1", "rect", 0, 40, 100, 2.4, "#E4405F"),
+        _forma("Franja 2", "rect", 0, 45, 100, 2.4, "#B5179E"),
+        _forma("Franja 3", "rect", 0, 50, 100, 2.4, "#7209B7"),
+        _titulo(6, 55, 88, 16, fuente="georgia", color=BLANCO, cursiva=True, sombra=True, sombra_color="#7209B7", sombra_op=100, sombra_x=0.5, sombra_y=0.5, sombra_blur=0),
+        _sub(10, 71, 80, 5, color=BLANCO),
+        _fecha(10, 77, 80, 6, color=AMARILLO, fuente="arialblack"),
+        _lugar(10, 83.5, 80, 4.5, color=BLANCO),
+        _img("Logo", 38, 89, 24, 8),
+    ]
+
+
+def pl_foto():
+    return _fondo("color", NEGRO), [
+        _img("Foto", 0, 0, 100, 62, ajuste="cubrir"),
+        _forma("Banda", "rect", 0, 58, 100, 42, NEGRO),
+        _titulo(6, 60, 88, 14, fuente="impact", color=BLANCO),
+        _sub(8, 74, 84, 5, color="#CCCCCC"),
+        _forma("Etiqueta fecha", "rect", 8, 80.5, 84, 8, ROSA, radio=1),
+        _fecha(10, 81, 80, 7, color=BLANCO, fuente="impact"),
+        _lugar(8, 90, 60, 5, color=BLANCO, alin_h="izquierda"),
+        _img("Logo", 72, 89, 20, 7, alin_h="derecha"),
+    ]
+
+
+def pl_teatro():
+    return _fondo("degradado", "#7A1023", "#2B0510", 180), [
+        _forma("Telón izq.", "rect", 0, 0, 9, 100, "#4A0A15"),
+        _forma("Telón der.", "rect", 91, 0, 9, 100, "#4A0A15"),
+        _forma("Marco", "rect", 13, 6, 74, 88, NEGRO, 0, marco=0.3, marco_color=DORADO, radio=1),
+        _t("Presenta", "— TEATRO —", 15, 10, 70, 4, color=DORADO, fuente="georgia", negrita=False, espaciado=0.3),
+        _titulo(15, 18, 70, 26, fuente="georgia", color=BLANCO),
+        _sub(15, 46, 70, 6, color="#F3D9A4", fuente="georgia", cursiva=True),
+        _fecha(15, 62, 70, 6, color=DORADO, fuente="georgia"),
+        _hora(25, 68, 50, 4.5, color=BLANCO, fuente="georgia"),
+        _lugar(15, 74, 70, 4.5, color=BLANCO, fuente="georgia"),
+        _img("Logo", 38, 82, 24, 8),
+    ]
+
+
+def pl_micro():
+    return _fondo("color", "#050505"), [
+        _cuad(_forma("Foco", "elipse", 0, 0, 0, 0, "#FFF3C4", 22), 50, 34, 85),
+        _img("Foto", 25, 12, 50, 40),
+        _t("Etiqueta", "STAND UP", 10, 55, 80, 4.5, color=AMARILLO, fuente="bahn", espaciado=0.4),
+        _titulo(6, 60, 88, 14, fuente="bahn", color=BLANCO),
+        _sub(10, 74, 80, 5, color="#BBBBBB"),
+        _fecha(10, 80, 80, 5.5, color=AMARILLO, fuente="bahn"),
+        _lugar(10, 86, 80, 4.5, color=BLANCO),
+        _img("Logo", 40, 91.5, 20, 6),
+    ]
+
+
+def pl_fanzine():
+    return _fondo("color", "#EFE9DC", efectos=[]), [
+        _forma("Recorte 1", "rect", 6, 10, 72, 14, NEGRO, giro=-3),
+        _titulo(8, 11, 68, 12, texto="TÍTULO", fuente="courier", color=BLANCO, giro=-3),
+        _forma("Recorte 2", "rect", 22, 25, 72, 14, ROJO, giro=2),
+        _t("Título 2", "DEL SHOW", 24, 26, 68, 12, campo="texto", fuente="courier", color=BLANCO, giro=2, mayus=True),
+        _img("Foto", 10, 42, 80, 30, ajuste="cubrir", giro=-1.5, marco=1, marco_color=BLANCO),
+        _forma("Cinta", "rect", 40, 40, 20, 4, AMARILLO, 85, giro=8),
+        _fecha(6, 75, 88, 6, color=NEGRO, fuente="courier"),
+        _lugar(6, 82, 88, 5, color=NEGRO, fuente="courier"),
+        _img("Logo", 38, 89, 24, 8),
+    ]
+
+
+# ---------------- PORTADAS (van encima del vídeo) ----------------
+def _ptit(x, y, w, h, texto="TÍTULO DEL VÍDEO", **kw):
+    kw.setdefault("mayus", True)
+    kw.setdefault("tam", 30)
+    return _t("Título", texto, x, y, w, h, campo="texto", **kw)
+
+
+def _psub(x, y, w, h, texto="Subtítulo", **kw):
+    kw.setdefault("negrita", False)
+    kw.setdefault("tam", 12)
+    return _t("Subtítulo", texto, x, y, w, h, campo="texto", **kw)
+
+
+def _fp():
+    return _fondo("color", NEGRO, opacidad=0)
+
+
+def pp_banda():
+    return _fp(), [_forma("Banda", "rect", 0, 60, 100, 18, NEGRO, 75),
+                   _ptit(6, 61, 88, 11, fuente="impact", color=BLANCO), _psub(8, 72, 84, 5, color=AMARILLO)]
+
+
+def pp_gigante():
+    return _fp(), [_ptit(4, 14, 92, 24, fuente="impact", color=BLANCO, borde=12, borde_color=NEGRO),
+                   _psub(8, 38, 84, 6, color=AMARILLO, borde=8, borde_color=NEGRO, negrita=True)]
+
+
+def pp_pegatina():
+    return _fp(), [_forma("Pegatina", "rect", 8, 62, 84, 15, AMARILLO, giro=-5, radio=1.5, sombra=True, sombra_op=60),
+                   _ptit(11, 63, 78, 10, fuente="arialblack", color=NEGRO, giro=-5),
+                   _psub(14, 72, 72, 4, color=NEGRO, giro=-5)]
+
+
+def pp_bocadillo():
+    return _fp(), [_forma("Bocadillo", "bocadillo", 10, 12, 80, 26, BLANCO, marco=0.6, marco_color=NEGRO, margen=3),
+                   _ptit(15, 14, 70, 13, fuente="comic", color=NEGRO), _psub(10, 70, 80, 5, color=BLANCO, borde=8, borde_color=NEGRO, negrita=True)]
+
+
+def pp_neon():
+    return _fp(), [_forma("Marco neón", "rect", 5, 12, 90, 76, NEGRO, 0, marco=1.2, marco_color=ROSA, radio=3,
+                          sombra=True, sombra_color=ROSA, sombra_op=90, sombra_x=0, sombra_y=0, sombra_blur=2),
+                   _ptit(10, 66, 80, 12, fuente="impact", color=BLANCO, sombra=True, sombra_color=ROSA, sombra_op=100, sombra_x=0, sombra_y=0, sombra_blur=2),
+                   _psub(12, 78, 76, 5, color=CIAN)]
+
+
+def pp_cine():
+    return _fp(), [_forma("Franja arriba", "rect", 0, 0, 100, 13, NEGRO), _forma("Franja abajo", "rect", 0, 82, 100, 18, NEGRO),
+                   _ptit(8, 83, 84, 10, fuente="georgia", color="#F3E5AB"), _psub(10, 93, 80, 4, color=DORADO, fuente="georgia", cursiva=True)]
+
+
+def pp_minimal():
+    return _fp(), [_forma("Barra", "rect", 7, 74, 3, 13, AMARILLO),
+                   _ptit(12, 74, 80, 9, fuente="arialblack", color=BLANCO, alin_h="izquierda", sombra=True),
+                   _psub(12, 83, 80, 4.5, color=BLANCO, alin_h="izquierda", sombra=True)]
+
+
+def pp_episodio():
+    return _fp(), [_cuad(_forma("Círculo", "elipse", 0, 0, 0, 0, ROJO, marco=0.6, marco_color=BLANCO), 22, 20, 30),
+                   _cuad(_t("Número", "#1", 0, 0, 0, 0, campo="texto", fuente="impact", color=BLANCO), 22, 20, 20),
+                   _forma("Banda", "rect", 0, 70, 100, 14, NEGRO, 70),
+                   _ptit(6, 71, 88, 8, fuente="impact", color=BLANCO), _psub(8, 79, 84, 4, color=AMARILLO)]
+
+
+def pp_noticia():
+    return _fp(), [_forma("Rótulo", "rect", 5, 66, 38, 6, ROJO), _t("Antetítulo", "ÚLTIMA HORA", 6, 66.5, 36, 5, campo="texto", fuente="arialblack", color=BLANCO),
+                   _forma("Faldón", "rect", 5, 72, 90, 12, BLANCO, 95),
+                   _ptit(7, 73, 86, 10, texto="Titular de la noticia", mayus=False, fuente="arialblack", color=NEGRO, alin_h="izquierda")]
+
+
+def pp_pop():
+    return _fp(), [_cuad(_forma("Círculo", "elipse", 0, 0, 0, 0, AMARILLO), 80, 16, 34),
+                   _forma("Caja", "rect", 6, 62, 88, 18, ROSA, giro=2),
+                   _ptit(9, 63, 82, 11, fuente="impact", color=BLANCO, borde=8, borde_color=NEGRO, giro=2),
+                   _psub(10, 74, 80, 4.5, color=NEGRO, negrita=True, giro=2)]
+
+
+# ---------------- ANIMACIONES ----------------
+def pa_neon():
+    fo, cs = pl_neon()
+    fo.update(mov=True)
+    tiempos = [0.2, 0.4, 0.8, 1.6, 2.0, 2.4, 2.8, 3.1, 3.5]
+    efectos = ["barrido", "fundido", "zoom", "fundido", "barrido", "deslizar_izq", "deslizar_der", "fundido", "pop"]
+    for c, t, e in zip(cs, tiempos, efectos):
+        _a(c, e, t, 0.6)
+    cs[2]["anim"]["durante"] = "latido"
+    return fo, cs, {"duracion": 8}
+
+
+def pa_comic():
+    fo, cs = pl_comic()
+    for i, c in enumerate(cs):
+        _a(c, "pop", 0.2 + i * 0.35, 0.55)
+    cs[0]["anim"]["durante"] = "latido"
+    return fo, cs, {"duracion": 7}
+
+
+def pa_cine():
+    fo, cs = pl_cine()
+    for i, c in enumerate(cs):
+        _a(c, "fundido", 0.3 + i * 0.6, 1.0)
+    cs[2]["anim"].update(ent="zoom", durante="zoom_lento", ent_dur=1.4)
+    return fo, cs, {"duracion": 10}
+
+
+def pa_minimal():
+    fo, cs = pl_minimal()
+    for i, c in enumerate(cs):
+        _a(c, "deslizar_izq" if i % 2 == 0 else "fundido", 0.2 + i * 0.3, 0.5)
+    cs[0]["anim"]["ent"] = "barrido"
+    cs[1]["anim"].update(ent="ninguna", texto="maquina", texto_dur=1.2)
+    return fo, cs, {"duracion": 7}
+
+
+def pa_pop():
+    fo, cs = pl_pop()
+    efectos = ["zoom", "zoom", "pop", "deslizar_abajo", "deslizar_izq", "pop", "fundido", "deslizar_arriba", "fundido"]
+    for i, (c, e) in enumerate(zip(cs, efectos)):
+        _a(c, e, 0.1 + i * 0.3, 0.55)
+    cs[0]["anim"]["durante"] = "flotar"
+    cs[1]["anim"]["durante"] = "flotar"
+    cs[2]["anim"]["durante"] = "latido"
+    return fo, cs, {"duracion": 7}
+
+
+def pa_retro():
+    fo, cs = pl_retro()
+    _a(cs[0], "deslizar_abajo", 0.2, 1.4, durante="zoom_lento")
+    for i, c in enumerate(cs[1:4]):
+        _a(c, "barrido", 0.8 + i * 0.25, 0.6)
+    for i, c in enumerate(cs[4:]):
+        _a(c, "fundido", 1.8 + i * 0.4, 0.8)
+    return fo, cs, {"duracion": 8}
+
+
+def pa_foto():
+    fo, cs = pl_foto()
+    _a(cs[0], "fundido", 0, 0.8, durante="zoom_lento")
+    _a(cs[1], "deslizar_abajo", 0.6, 0.6)
+    for i, c in enumerate(cs[2:]):
+        _a(c, "deslizar_izq" if i % 2 == 0 else "deslizar_der", 1.0 + i * 0.3, 0.5)
+    return fo, cs, {"duracion": 8}
+
+
+def pa_teatro():
+    fo, cs = pl_teatro()
+    # telón que se abre: dos paños que tapan y salen hacia los lados
+    telon_i = _forma("Telón (abre izq.)", "rect", 0, 0, 50, 100, "#4A0A15")
+    telon_d = _forma("Telón (abre der.)", "rect", 50, 0, 50, 100, "#4A0A15")
+    _a(telon_i, "ninguna", 0, 0, sale=1.4, sal="deslizar_izq", sal_dur=1.0)
+    _a(telon_d, "ninguna", 0, 0, sale=1.4, sal="deslizar_der", sal_dur=1.0)
+    for i, c in enumerate(cs):
+        _a(c, "fundido", 1.6 + i * 0.35, 0.7)
+    _a(cs[0], "ninguna", 0, 0)
+    _a(cs[1], "ninguna", 0, 0)
+    cs[4]["anim"]["durante"] = "zoom_lento"
+    return fo, cs + [telon_i, telon_d], {"duracion": 9}
+
+
+def pa_micro():
+    fo, cs = pl_micro()
+    _a(cs[0], "zoom", 0.1, 1.2, durante="latido")
+    _a(cs[1], "fundido", 0.6, 0.8)
+    _a(cs[2], "ninguna", 1.2, 0, texto="maquina", texto_dur=0.6)
+    _a(cs[3], "pop", 1.8, 0.6)
+    for i, c in enumerate(cs[4:]):
+        _a(c, "deslizar_arriba", 2.4 + i * 0.3, 0.5)
+    return fo, cs, {"duracion": 8}
+
+
+def pa_fanzine():
+    fo, cs = pl_fanzine()
+    for i, c in enumerate(cs):
+        _a(c, "pop" if i in (0, 2, 5) else "fundido", 0.2 + i * 0.35, 0.45)
+    cs[1]["anim"].update(ent="ninguna", texto="maquina", texto_dur=0.7)
+    cs[3]["anim"].update(ent="ninguna", texto="maquina", texto_dur=0.7)
+    cs[4]["anim"]["durante"] = "flotar"
+    return fo, cs, {"duracion": 8}
+
+
+PLANTILLAS_SALIDA = {
+    "cartel": [("neon", "Neón de club", pl_neon), ("comic", "Cómic ¡Pum!", pl_comic), ("cine", "Cine clásico", pl_cine),
+               ("minimal", "Minimal", pl_minimal), ("pop", "Pop art", pl_pop), ("retro", "Retro 70", pl_retro),
+               ("foto", "Foto protagonista", pl_foto), ("teatro", "Teatro", pl_teatro), ("micro", "Stand-up y foco", pl_micro),
+               ("fanzine", "Fanzine", pl_fanzine)],
+    "animacion": [("neon", "Neón que parpadea", pa_neon), ("comic", "Cómic a golpes", pa_comic), ("cine", "Títulos de cine", pa_cine),
+                  ("minimal", "Minimal con máquina", pa_minimal), ("pop", "Pop con rebote", pa_pop), ("retro", "Atardecer retro", pa_retro),
+                  ("foto", "Foto que se acerca", pa_foto), ("teatro", "Se abre el telón", pa_teatro), ("micro", "Foco y micro", pa_micro),
+                  ("fanzine", "Fanzine recortado", pa_fanzine)],
+    "portada": [("banda", "Banda inferior", pp_banda), ("gigante", "Título gigante", pp_gigante), ("pegatina", "Pegatina", pp_pegatina),
+                ("bocadillo", "Bocadillo de cómic", pp_bocadillo), ("neon", "Marco neón", pp_neon), ("cine", "Cine (franjas)", pp_cine),
+                ("minimal", "Minimal", pp_minimal), ("episodio", "Número de episodio", pp_episodio), ("noticia", "Última hora", pp_noticia),
+                ("pop", "Pop", pp_pop)],
+}
+
+
+def aplicar_plantilla(p, clave):
+    """Rellena la pieza nueva con el diseño de una plantilla, adaptado a su formato."""
+    lista = dict((k, (n, f)) for k, n, f in PLANTILLAS_SALIDA.get(p["tipo"], []))
+    if clave not in lista:
+        return p
+    nombre, fabrica = lista[clave]
+    r = fabrica()
+    fo, cajas_ = r[0], r[1]
+    extra = r[2] if len(r) > 2 else {}
+    W, H = p["ancho"], p["alto"]
+    m = min(W, H)
+    horizontal = W > H * 1.15
+    for c in cajas_:
+        if "_cuad" in c:
+            cx, cy, s = c.pop("_cuad")
+            c["w"], c["h"] = round(s * m / W, 1), round(s * m / H, 1)
+            c["x"], c["y"] = round(cx - c["w"] / 2, 1), round(cy - c["h"] / 2, 1)
+        elif horizontal and c["tipo"] == "texto" and c.get("campo") != "fijo":
+            # en horizontal los textos se estrechan un poco hacia el centro para no quedar como cintas
+            c["x"], c["w"] = round(50 - (50 - c["x"]) * 0.75, 1), round(c["w"] * 0.75, 1)
+        if c["tipo"] == "texto" and c.get("forma") == "linea":
+            c["h"] = max(0.3, round(0.5 * m / H, 2))
+    p["fondo"] = dict(fondo_defecto(p["tipo"]), **fo)
+    p["cajas"] = cajas_
+    p.update(extra)
+    p["nombre"] = nombre + " · " + FORMATOS.get(p.get("formato"), {}).get("nombre", f"{W}×{H}")
+    p["plantilla"] = clave
+    return p
+
+
+@functools.lru_cache(maxsize=4)
+def _fondo_muestra(w, h):
+    """Imagen de ejemplo para enseñar las portadas (que van encima de un vídeo)."""
+    im = ImageOps.colorize(Image.linear_gradient("L").resize((w, h)), "#2B3A55", "#C98B6B").convert("RGBA")
+    d = ImageDraw.Draw(im)
+    r = min(w, h) * 0.22
+    d.ellipse((w / 2 - r, h * 0.42 - r, w / 2 + r, h * 0.42 + r), fill=(40, 30, 35, 255))
+    d.rounded_rectangle((w / 2 - r * 1.6, h * 0.42 + r * 0.8, w / 2 + r * 1.6, h * 1.1), radius=int(r), fill=(40, 30, 35, 255))
+    return im.filter(ImageFilter.GaussianBlur(max(1, min(w, h) / 120)))
+
+
+@functools.lru_cache(maxsize=256)
+def miniatura_plantilla(tipo, clave, formato, ancho, alto):
+    p = pieza_nueva(formato, ancho, alto, tipo=tipo, plantilla=clave)
+    esc = 300 / max(p["ancho"], p["alto"])
+    im = renderizar(p, {}, esc, ejemplo=True)
+    if tipo == "portada":
+        fondo = _fondo_muestra(*im.size).copy()
+        fondo.alpha_composite(im)
+        im = fondo
+    return im
+
+
+def pieza_nueva(formato="v916", ancho=None, alto=None, nombre=None, tipo="cartel", plantilla=None):
     f = FORMATOS.get(formato, FORMATOS["v916"])
     tipo = tipo if tipo in TIPOS_PIEZA else "cartel"
     prefijo = {"portada": "Portada · ", "animacion": "Animación · ", "cierre": "Cierre · "}.get(tipo, "")
@@ -344,6 +800,8 @@ def pieza_nueva(formato="v916", ancho=None, alto=None, nombre=None, tipo="cartel
         p["fondo"].update(tipo="degradado", color="#1B1464", color2="#E8552D", angulo=160, mov=True)
     if tipo == "cierre":
         p["fondo"].update(tipo="color", color="#000000", opacidad=65)
+    if plantilla:
+        aplicar_plantilla(p, plantilla)
     return p
 
 
@@ -2084,7 +2542,8 @@ def proyecto_nuevo():
 def proyecto(pid):
     pr = cargar_proyecto(pid)
     return pagina(pr["nombre"], "proyectos",
-                  render_template_string(HTML_PROYECTO, pr=pr, formatos=FORMATOS, tipos=TIPOS_PIEZA))
+                  render_template_string(HTML_PROYECTO, pr=pr, formatos=FORMATOS, tipos=TIPOS_PIEZA,
+                                         plantillas={k: [[c, n] for c, n, _ in v] for k, v in PLANTILLAS_SALIDA.items()}))
 
 
 @app.post("/p/<pid>/renombrar")
@@ -2101,6 +2560,18 @@ def proyecto_borrar(pid):
     return redirect(url_for("inicio"))
 
 
+@app.get("/plantilla/<tipo>/<clave>.png")
+def plantilla_miniatura(tipo, clave):
+    tipo = tipo if tipo in TIPOS_PIEZA else "cartel"
+    fmt = request.args.get("f") if request.args.get("f") in FORMATOS else "v916"
+    ancho = int(min(8000, max(64, numero(request.args.get("w"), 1080)))) if fmt == "custom" else None
+    alto = int(min(8000, max(64, numero(request.args.get("h"), 1080)))) if fmt == "custom" else None
+    im = miniatura_plantilla(tipo, clave if clave != "blanco" else None, fmt, ancho, alto)
+    resp = enviar_imagen(im)
+    resp.headers["Cache-Control"] = "public, max-age=3600"
+    return resp
+
+
 @app.post("/p/<pid>/nueva")
 def pieza_crear(pid):
     pr = cargar_proyecto(pid)
@@ -2110,8 +2581,8 @@ def pieza_crear(pid):
         ancho = int(min(8000, max(64, numero(request.form.get("ancho"), 1080))))
         alto = int(min(8000, max(64, numero(request.form.get("alto"), 1080))))
     tipo = request.form.get("tipo") if request.form.get("tipo") in TIPOS_PIEZA else "cartel"
-    t = pieza_nueva(fmt, ancho, alto, tipo=tipo)
-    if fmt == "custom":
+    t = pieza_nueva(fmt, ancho, alto, tipo=tipo, plantilla=request.form.get("plantilla"))
+    if fmt == "custom" and not t.get("plantilla"):
         t["nombre"] = ("Portada · " if tipo == "portada" else "") + f"Personalizado {ancho}×{alto}"
     pr["piezas"].append(t)
     pr["modificado"] = time.time()
@@ -2949,11 +3420,44 @@ HTML_PROYECTO = r"""
     {% for k, f in formatos.items() %}<option value="{{ k }}">{{ f.nombre }}{% if k != 'custom' %} · {{ f.ancho }}×{{ f.alto }}{% endif %}</option>{% endfor %}
   </select>
   <div class="fila" id="medidas" style="display:none">
-    <div><label>Ancho (px)</label><input type="number" name="ancho" value="1080" min="64" max="8000"></div>
-    <div><label>Alto (px)</label><input type="number" name="alto" value="1080" min="64" max="8000"></div>
+    <div><label>Ancho (px)</label><input type="number" name="ancho" id="medAncho" value="1080" min="64" max="8000"></div>
+    <div><label>Alto (px)</label><input type="number" name="alto" id="medAlto" value="1080" min="64" max="8000"></div>
   </div>
+  <label>Diseño de partida</label>
+  <div class="galeria" id="galeria"></div>
+  <input type="hidden" name="plantilla" id="plantillaSel" value="">
   <button class="btn grande" style="margin-top:14px">＋ Crear pieza</button>
 </form>
+<style>
+.galeria{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}
+.galeria button{border:2px solid var(--linea);border-radius:10px;background:var(--campo);padding:4px;cursor:pointer;font:inherit;font-size:12px;
+  font-weight:700;color:var(--tinta);display:flex;flex-direction:column;align-items:center;gap:4px}
+.galeria button.on{border-color:var(--acento);background:var(--acento2);color:var(--acento)}
+.galeria .mi{width:100%;aspect-ratio:var(--ar,9/16);display:flex;align-items:center;justify-content:center;overflow:hidden;border-radius:6px;
+  background:repeating-conic-gradient(#E3E8F3 0 25%,#F4F6FB 0 50%) 50%/12px 12px}
+.galeria img{max-width:100%;max-height:100%;display:block}
+</style>
+<script>
+const PLANT = {{ plantillas|tojson }};
+function pintarGaleria(){
+  const tipo = document.getElementById('tipoPieza').value, fmt = document.getElementById('selFormato').value;
+  const extra = fmt === 'custom' ? `&w=${document.getElementById('medAncho').value}&h=${document.getElementById('medAlto').value}` : '';
+  const lista = [['', tipo === 'cierre' ? 'Cierre básico' : 'Básica']].concat(PLANT[tipo] || []);
+  const sel = document.getElementById('plantillaSel');
+  if(!lista.find(x => x[0] === sel.value)) sel.value = '';
+  const g = document.getElementById('galeria');
+  const fm = {{ formatos|tojson }}[fmt] || {ancho: 1080, alto: 1920};
+  const w = fmt === 'custom' ? +document.getElementById('medAncho').value : fm.ancho, h = fmt === 'custom' ? +document.getElementById('medAlto').value : fm.alto;
+  g.style.setProperty('--ar', `${w}/${h}`);
+  g.innerHTML = lista.map(([k, n]) => `<button type="button" data-k="${k}" class="${sel.value === k ? 'on' : ''}">
+    <span class="mi"><img loading="lazy" alt="" src="/plantilla/${tipo}/${k || 'blanco'}.png?f=${fmt}${extra}"></span>${n}</button>`).join('');
+  g.querySelectorAll('button').forEach(b => b.onclick = () => { sel.value = b.dataset.k;
+    g.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); });
+}
+document.getElementById('selFormato').addEventListener('change', pintarGaleria);
+document.getElementById('medAncho').addEventListener('change', pintarGaleria);
+document.getElementById('medAlto').addEventListener('change', pintarGaleria);
+</script>
 <script>
 document.querySelectorAll('#segTipoPieza button').forEach(b => b.onclick = () => {
   document.querySelectorAll('#segTipoPieza button').forEach(x => x.classList.toggle('on', x === b));
@@ -2964,7 +3468,9 @@ document.querySelectorAll('#segTipoPieza button').forEach(b => b.onclick = () =>
     cierre: 'Animación para el final de tus vídeos: subes el vídeo, rellenas los datos y la pone encima de los últimos segundos o añadida al final.',
     cartel: 'Diseño estático: se exporta como imagen o se añade a un vídeo.'}[b.dataset.v];
   if(b.dataset.v !== 'cartel'){ const s = document.getElementById('selFormato'); s.value = 'v916'; s.onchange(); }
+  pintarGaleria();
 });
+pintarGaleria();
 </script>
 
 <form method="post" action="/p/{{ pr.id }}/borrar" onsubmit="return confirm('¿Borrar el proyecto entero con todas sus piezas?')" style="margin-top:30px">
