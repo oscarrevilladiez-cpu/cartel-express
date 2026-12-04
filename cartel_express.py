@@ -40,7 +40,7 @@ from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageEnhance, ImageFil
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.16.0"
+VERSION = "3.17.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -2708,6 +2708,90 @@ def pieza_previa_usar(pid, tid):
     return enviar_imagen(renderizar(t, valores, esc))
 
 
+def datos_de_fila(t, fila):
+    """Pasa una fila de datos (por id de caja) a {nombre del campo: valor} para poder usarla en otras piezas."""
+    valores, fotos = {}, {}
+    for c in t.get("cajas", []):
+        v = fila.get(c["id"]) if isinstance(fila, dict) else None
+        if not isinstance(v, str) or not v.strip():
+            continue
+        nombre = (c.get("nombre") or "").strip() or c["id"]
+        if c["tipo"] == "imagen":
+            if recurso_ok(v):
+                fotos[nombre] = v
+        elif c.get("campo") != "fijo":
+            valores[nombre] = v[:2000]
+    return valores, fotos
+
+
+def etiqueta_datos(valores):
+    partes = [v.replace("\n", " ").strip() for v in valores.values() if v.strip()][:3]
+    return (" · ".join(partes) or "Datos")[:60]
+
+
+def recordar_uso(pid, t, filas):
+    """Guarda solos los datos de lo último que se ha generado (los 8 más recientes del proyecto)."""
+    try:
+        pr = cargar_proyecto(pid)
+        recientes = pr.setdefault("datos_auto", [])
+        for fila in filas[:3]:
+            valores, fotos = datos_de_fila(t, fila)
+            if not valores and not fotos:
+                continue
+            firma = json.dumps([valores, fotos], sort_keys=True, ensure_ascii=False)
+            recientes[:] = [d for d in recientes if json.dumps([d["valores"], d["fotos"]], sort_keys=True, ensure_ascii=False) != firma]
+            recientes.insert(0, {"id": nuevo_id(), "nombre": etiqueta_datos(valores), "valores": valores, "fotos": fotos,
+                                 "pieza": t.get("nombre", ""), "fecha": time.time()})
+        del recientes[8:]
+        guardar_proyecto(pr)
+    except Exception as e:
+        print("No se pudieron recordar los datos:", e)
+
+
+@app.get("/p/<pid>/datos")
+def datos_listar(pid):
+    pr = cargar_proyecto(pid)
+    return jsonify(guardados=pr.get("datos", []), recientes=pr.get("datos_auto", []))
+
+
+@app.post("/p/<pid>/datos/guardar")
+def datos_guardar(pid):
+    d = request.get_json(silent=True) or {}
+    nombre = str(d.get("nombre") or "").strip()[:60] or "Datos"
+    valores = {str(k)[:60]: str(v)[:2000] for k, v in (d.get("valores") or {}).items() if str(v).strip()}
+    fotos = {str(k)[:60]: v for k, v in (d.get("fotos") or {}).items() if isinstance(v, str) and recurso_ok(v)}
+    pr = cargar_proyecto(pid)
+    lista = [x for x in pr.setdefault("datos", []) if x["nombre"].lower() != nombre.lower()]
+    lista.insert(0, {"id": nuevo_id(), "nombre": nombre, "valores": valores, "fotos": fotos, "fecha": time.time()})
+    pr["datos"] = lista[:50]
+    guardar_proyecto(pr)
+    return jsonify(ok=True)
+
+
+@app.post("/p/<pid>/datos/borrar")
+def datos_borrar(pid):
+    d = request.get_json(silent=True) or {}
+    pr = cargar_proyecto(pid)
+    pr["datos"] = [x for x in pr.get("datos", []) if x["id"] != d.get("id")]
+    guardar_proyecto(pr)
+    return jsonify(ok=True)
+
+
+@app.post("/p/<pid>/t/<tid>/renombrar")
+def pieza_renombrar(pid, tid):
+    d = request.get_json(silent=True) or {}
+    nombre = str(d.get("nombre") or "").strip()[:80]
+    if not nombre:
+        return jsonify(error="Escribe un nombre."), 400
+    pr = cargar_proyecto(pid)
+    t = buscar_pieza(pr, tid)
+    t["nombre"] = nombre
+    t["modificado"] = time.time()
+    pr["modificado"] = time.time()
+    guardar_proyecto(pr)
+    return jsonify(ok=True, nombre=nombre)
+
+
 def filas_de(formulario):
     try:
         filas = json.loads(formulario.get("filas") or "[]")
@@ -2733,6 +2817,7 @@ def pieza_fotograma(pid, tid):
     ext = ".png" if request.form.get("tipo") == "png" else ".jpg"
     archivos = []
     t = fotos_cambiadas(t, request.form)
+    recordar_uso(pid, t, filas_de(request.form))
     for valores in filas_de(request.form)[:30]:
         im = renderizar(t, valores, t=instante)
         nombre = nombre_salida(t["nombre"], valores, t, ext)
@@ -2752,6 +2837,7 @@ def pieza_animar(pid, tid):
     pr = cargar_proyecto(pid)
     t = fotos_cambiadas(buscar_pieza(pr, tid), request.form)
     ids = []
+    recordar_uso(pid, t, filas_de(request.form))
     for valores in filas_de(request.form)[:30]:
         tid2 = nuevo_id()
         TRABAJOS[tid2] = {"id": tid2, "estado": "en cola", "progreso": 0, "error": "", "modo": "animacion",
@@ -2780,6 +2866,7 @@ def pieza_cierre(pid, tid):
     extra = {"transicion": request.form.get("transicion") if request.form.get("transicion") in ("corte", "fundido", "negro") else "fundido",
              "textos": request.form.get("textos", "1") == "1", "musica": request.form.get("musica", "1") == "1"}
     ids = []
+    recordar_uso(pid, t, filas_de(request.form))
     for valores in filas_de(request.form)[:30]:
         tid2 = nuevo_id()
         TRABAJOS[tid2] = {"id": tid2, "estado": "en cola", "progreso": 0, "error": "", "modo": "cierre",
@@ -2809,6 +2896,7 @@ def pieza_portada(pid, tid):
     tam = request.form.get("tamano", "completa")
     ext = ".png" if request.form.get("tipo") == "png" else ".jpg"
     archivos = []
+    recordar_uso(pid, t, filas_de(request.form))
     for valores in filas_de(request.form)[:30]:
         im = fot.convert("RGBA")
         im.alpha_composite(renderizar(t, valores))
@@ -2839,6 +2927,7 @@ def pieza_exportar(pid, tid):
     t = buscar_pieza(pr, tid)
     ext = ".jpg" if request.form.get("tipo") == "jpg" else ".png"
     archivos = []
+    recordar_uso(pid, t, filas_de(request.form))
     for valores in filas_de(request.form)[:50]:
         im = renderizar(t, valores)
         nombre = nombre_salida(t["nombre"], valores, t, ext)
@@ -2868,6 +2957,7 @@ def pieza_video(pid, tid):
     except Exception as e:
         return jsonify(error=f"No puedo leer ese vídeo: {e}"), 400
     ids = []
+    recordar_uso(pid, t, filas_de(request.form))
     for valores in filas_de(request.form)[:30]:
         tid2 = nuevo_id()
         TRABAJOS[tid2] = {"id": tid2, "estado": "en cola", "progreso": 0, "error": "",
@@ -3386,7 +3476,7 @@ function anadirFotosFila(n, ant){
     const h = d.querySelector('input[type=hidden]'), im = d.querySelector('img');
     const pintar = () => { const v = h.value || c.imagen; im.src = v ? '/recurso/' + v : ''; im.style.visibility = v ? '' : 'hidden';
       d.querySelector('.q').style.display = h.value ? '' : 'none'; };
-    h.value = prev ? prev.value : ''; pintar();
+    h.value = prev ? prev.value : ''; pintar(); h.addEventListener('cambio', pintar);
     d.querySelector('input[type=file]').onchange = async e => {
       const f = e.target.files[0]; if(!f) return; avisar('Subiendo…');
       const fd = new FormData(); fd.append('archivo', f);
@@ -3398,6 +3488,62 @@ function anadirFotosFila(n, ant){
   });
   n.appendChild(cont);
 }
+async function renombrarPieza(pid, tid, el){
+  const n = prompt('Nombre de la pieza:', el.textContent.trim()); if(n === null || !n.trim()) return;
+  const r = await fetch(`/p/${pid}/t/${tid}/renombrar`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({nombre: n.trim()})});
+  const j = await r.json().catch(() => ({})); if(!r.ok){ alert(j.error || 'No se pudo cambiar'); return; }
+  el.textContent = j.nombre; avisar('✅ Nombre cambiado');
+}
+/* ---- Datos guardados del proyecto (al usar una pieza) ---- */
+const normN = s => (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+let _datosG = {guardados: [], recientes: []};
+const pidUsar = () => (typeof URLP !== 'undefined' ? URLP.split('/')[2] : '');
+async function cargarDatosG(){
+  const s = document.getElementById('selDatos'); if(!s) return;
+  const r = await fetch(`/p/${pidUsar()}/datos`); if(!r.ok) return; _datosG = await r.json();
+  const fecha = t => new Date(t * 1000).toLocaleDateString('es-ES', {day: 'numeric', month: 'short'});
+  const op = (d, g) => `<option value="${g}:${d.id}">${(d.nombre || 'Datos').replace(/</g, '&lt;')}${g === 'r' ? ' · ' + fecha(d.fecha) : ''}</option>`;
+  s.innerHTML = '<option value="">— Recuperar datos —</option>' +
+    (_datosG.guardados.length ? '<optgroup label="Guardados">' + _datosG.guardados.map(d => op(d, 'g')).join('') + '</optgroup>' : '') +
+    (_datosG.recientes.length ? '<optgroup label="Últimos usados">' + _datosG.recientes.map(d => op(d, 'r')).join('') + '</optgroup>' : '');
+  if(!_datosG.guardados.length && !_datosG.recientes.length) s.innerHTML = '<option value="">Todavía no hay datos guardados</option>';
+  s.onchange = () => { const v = s.value; document.getElementById('borrarDatos').style.display = v.startsWith('g:') ? '' : 'none'; if(v) recuperarDatos(v); };
+}
+function recuperarDatos(v){
+  const [g, id] = v.split(':'), d = (g === 'g' ? _datosG.guardados : _datosG.recientes).find(x => x.id === id); if(!d) return;
+  const fila = document.querySelector('#filas .fila-datos'); if(!fila) return;
+  const busca = (obj, nombre) => { const k = Object.keys(obj).find(x => normN(x) === normN(nombre)); return k === undefined ? undefined : obj[k]; };
+  let n = 0;
+  T.cajas.forEach(c => {
+    const inp = fila.querySelector(`[data-k="${c.id}"]`); if(!inp) return;
+    const val = busca(c.tipo === 'imagen' ? d.fotos : d.valores, c.nombre || ''); if(val === undefined) return;
+    inp.value = val; n++;
+    inp.dispatchEvent(new Event(c.tipo === 'imagen' ? 'cambio' : 'input', {bubbles: true}));
+  });
+  refrescarUsar(); avisar(n ? `✅ Datos recuperados (${n} campos)` : 'Ningún campo coincide con esta pieza');
+}
+function datosDeFila(){
+  const fila = document.querySelector('#filas .fila-datos'), valores = {}, fotos = {};
+  if(fila) T.cajas.forEach(c => { const inp = fila.querySelector(`[data-k="${c.id}"]`); if(!inp || !inp.value.trim()) return;
+    (c.tipo === 'imagen' ? fotos : valores)[c.nombre || c.id] = inp.value; });
+  return {valores, fotos};
+}
+async function guardarDatos(){
+  const d = datosDeFila();
+  if(!Object.keys(d.valores).length && !Object.keys(d.fotos).length){ alert('Rellena algún campo primero.'); return; }
+  const sug = Object.values(d.valores).map(v => v.replace(/\n/g, ' ')).slice(0, 2).join(' · ').slice(0, 40);
+  const nombre = prompt('Nombre para estos datos (p. ej. "Burgos 12 dic"):', sug); if(nombre === null) return;
+  const r = await fetch(`/p/${pidUsar()}/datos/guardar`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(Object.assign({nombre}, d))});
+  if(!r.ok){ alert('No se pudieron guardar'); return; }
+  avisar('✅ Datos guardados'); cargarDatosG();
+}
+async function borrarDatos(){
+  const s = document.getElementById('selDatos'), v = s.value; if(!v.startsWith('g:')) return;
+  if(!confirm('¿Borrar estos datos guardados?')) return;
+  await fetch(`/p/${pidUsar()}/datos/borrar`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id: v.slice(2)})});
+  avisar('Borrados'); document.getElementById('borrarDatos').style.display = 'none'; cargarDatosG();
+}
+document.addEventListener('DOMContentLoaded', () => { if(document.getElementById('datosG')) cargarDatosG(); });
 function refrescarUsar(){ if(typeof refrescarCapa === 'function') refrescarCapa(); else if(typeof pedirPrevia === 'function') pedirPrevia(); }
 function avisar(t){ const a=document.getElementById('aviso'); a.textContent=t; a.classList.add('ver');
   clearTimeout(window._av); window._av=setTimeout(()=>a.classList.remove('ver'),2200); }
@@ -3454,7 +3600,8 @@ HTML_PROYECTO = r"""
 {% for t in pr.piezas %}
   <div class="carta pieza" style="margin:0">
     <a href="/p/{{ pr.id }}/t/{{ t.id }}/editar"><img src="/p/{{ pr.id }}/t/{{ t.id }}/mini.png?v={{ t.modificado|int }}" alt=""></a>
-    <b style="display:block;margin-top:8px;font-size:15px">{{ t.nombre }}</b>
+    <div style="display:flex;align-items:flex-start;gap:6px;margin-top:8px"><b style="flex:1;font-size:15px" id="n_{{ t.id }}">{{ t.nombre }}</b>
+      <button class="btn mini borde" type="button" title="Cambiar el nombre" style="padding:4px 9px" onclick="renombrarPieza('{{ pr.id }}', '{{ t.id }}', document.getElementById('n_{{ t.id }}'))">✎</button></div>
     <span class="chip">{{ tipos.get(t.tipo, '🖼️ Cartel') }}</span> <span class="nota">{{ t.ancho }}×{{ t.alto }}</span>
     <div class="acciones">
       <a class="btn mini" href="/p/{{ pr.id }}/t/{{ t.id }}/usar">▶ Usar</a>
@@ -3597,10 +3744,21 @@ FUENTES.forEach(f => new FontFace('FX_'+f.id, `url(/fuente/${f.id}/r)`).load().t
 HTML_USAR = r"""
 <div style="display:flex;align-items:center;gap:8px;margin:4px 0 8px">
   <a class="btn mini borde" href="/p/{{ pr.id }}">←</a>
-  <h1 style="margin:0;font-size:19px">{{ t.nombre }}</h1>
+  <h1 style="margin:0;font-size:19px" id="nombrePieza">{{ t.nombre }}</h1>
+  <button class="btn mini borde" type="button" title="Cambiar el nombre" onclick="renombrarPieza('{{ pr.id }}', '{{ t.id }}', document.getElementById('nombrePieza'))">✎</button>
 </div>
 <p class="nota">{{ pr.nombre }} · {{ t.ancho }}×{{ t.alto }}</p>
 <div class="pegado"><img id="previa" alt=""></div>
+
+<div class="carta datosG" id="datosG">
+  <b style="font-size:15px">Datos guardados</b>
+  <p class="nota" style="margin-top:2px">Sirven para todas las piezas de este proyecto (cartel, animación, cierre, portada…).</p>
+  <select id="selDatos"><option value="">— Recuperar datos —</option></select>
+  <div class="acciones">
+    <button class="btn mini" type="button" onclick="guardarDatos()">💾 Guardar estos datos</button>
+    <button class="btn mini borde" type="button" id="borrarDatos" onclick="borrarDatos()" style="display:none">Borrar los elegidos</button>
+  </div>
+</div>
 
 <h2>Datos</h2>
 <div id="filas"></div>
@@ -3763,7 +3921,8 @@ HTML_PORTADA = r"""
 </style>
 <div style="display:flex;align-items:center;gap:8px;margin:4px 0 8px">
   <a class="btn mini borde" href="/p/{{ pr.id }}">←</a>
-  <h1 style="margin:0;font-size:19px">{{ t.nombre }}</h1>
+  <h1 style="margin:0;font-size:19px" id="nombrePieza">{{ t.nombre }}</h1>
+  <button class="btn mini borde" type="button" title="Cambiar el nombre" onclick="renombrarPieza('{{ pr.id }}', '{{ t.id }}', document.getElementById('nombrePieza'))">✎</button>
   <a class="btn mini borde" href="/p/{{ pr.id }}/t/{{ t.id }}/editar" style="margin-left:auto">✏️</a>
 </div>
 
@@ -3783,6 +3942,16 @@ HTML_PORTADA = r"""
     <button class="btn mini claro" type="button" onclick="sugerir()">✨ Sugerir fotogramas</button>
   </div>
   <div id="sugeridos"></div>
+</div>
+
+<div class="carta datosG" id="datosG">
+  <b style="font-size:15px">Datos guardados</b>
+  <p class="nota" style="margin-top:2px">Sirven para todas las piezas de este proyecto (cartel, animación, cierre, portada…).</p>
+  <select id="selDatos"><option value="">— Recuperar datos —</option></select>
+  <div class="acciones">
+    <button class="btn mini" type="button" onclick="guardarDatos()">💾 Guardar estos datos</button>
+    <button class="btn mini borde" type="button" id="borrarDatos" onclick="borrarDatos()" style="display:none">Borrar los elegidos</button>
+  </div>
 </div>
 
 <h2>Textos</h2>
@@ -3933,7 +4102,8 @@ pintar(); anadirFila(); refrescarCapa();
 HTML_ANIM_USAR = r"""
 <div style="display:flex;align-items:center;gap:8px;margin:4px 0 8px">
   <a class="btn mini borde" href="/p/{{ pr.id }}">←</a>
-  <h1 style="margin:0;font-size:19px">{{ t.nombre }}</h1>
+  <h1 style="margin:0;font-size:19px" id="nombrePieza">{{ t.nombre }}</h1>
+  <button class="btn mini borde" type="button" title="Cambiar el nombre" onclick="renombrarPieza('{{ pr.id }}', '{{ t.id }}', document.getElementById('nombrePieza'))">✎</button>
   <a class="btn mini borde" href="/p/{{ pr.id }}/t/{{ t.id }}/editar" style="margin-left:auto">✏️</a>
 </div>
 <p class="nota">{{ pr.nombre }} · {{ t.ancho }}×{{ t.alto }} · {{ t.duracion }} s{% if t.musica %} · 🎵 con música{% endif %}</p>
@@ -3956,6 +4126,16 @@ HTML_ANIM_USAR = r"""
   <label>＋ Añadir fotos</label><input type="file" accept="image/*" multiple id="masFotos">
 </div>
 {% endif %}
+
+<div class="carta datosG" id="datosG">
+  <b style="font-size:15px">Datos guardados</b>
+  <p class="nota" style="margin-top:2px">Sirven para todas las piezas de este proyecto (cartel, animación, cierre, portada…).</p>
+  <select id="selDatos"><option value="">— Recuperar datos —</option></select>
+  <div class="acciones">
+    <button class="btn mini" type="button" onclick="guardarDatos()">💾 Guardar estos datos</button>
+    <button class="btn mini borde" type="button" id="borrarDatos" onclick="borrarDatos()" style="display:none">Borrar los elegidos</button>
+  </div>
+</div>
 
 <h2>Datos</h2>
 <div id="filas"></div>
@@ -4064,7 +4244,8 @@ anadirFila(); pedirPrevia();
 HTML_CIERRE_USAR = r"""
 <div style="display:flex;align-items:center;gap:8px;margin:4px 0 8px">
   <a class="btn mini borde" href="/p/{{ pr.id }}">←</a>
-  <h1 style="margin:0;font-size:19px">{{ t.nombre }}</h1>
+  <h1 style="margin:0;font-size:19px" id="nombrePieza">{{ t.nombre }}</h1>
+  <button class="btn mini borde" type="button" title="Cambiar el nombre" onclick="renombrarPieza('{{ pr.id }}', '{{ t.id }}', document.getElementById('nombrePieza'))">✎</button>
   <a class="btn mini borde" href="/p/{{ pr.id }}/t/{{ t.id }}/editar" style="margin-left:auto">✏️</a>
 </div>
 <p class="nota">{{ pr.nombre }} · cierre de {{ t.duracion }} s{% if t.cierre_video %} · 🎞 con vídeo de cierre{% endif %}{% if t.musica %} · 🎵 con música{% endif %}</p>
@@ -4105,6 +4286,16 @@ HTML_CIERRE_USAR = r"""
   <label>＋ Añadir fotos</label><input type="file" accept="image/*" multiple id="masFotos">
 </div>
 {% endif %}
+
+<div class="carta datosG" id="datosG">
+  <b style="font-size:15px">Datos guardados</b>
+  <p class="nota" style="margin-top:2px">Sirven para todas las piezas de este proyecto (cartel, animación, cierre, portada…).</p>
+  <select id="selDatos"><option value="">— Recuperar datos —</option></select>
+  <div class="acciones">
+    <button class="btn mini" type="button" onclick="guardarDatos()">💾 Guardar estos datos</button>
+    <button class="btn mini borde" type="button" id="borrarDatos" onclick="borrarDatos()" style="display:none">Borrar los elegidos</button>
+  </div>
+</div>
 
 <h2>Datos</h2>
 <div id="filas"></div>
