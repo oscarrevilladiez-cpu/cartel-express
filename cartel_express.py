@@ -38,7 +38,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.8.0"
+VERSION = "3.9.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -1867,10 +1867,10 @@ def borrar(nombre):
 
 
 # ---------- marca plantiYA! e instalación como app (PWA) ----------
-AZUL_MARCA, AMARILLO_MARCA = "#2347C6", "#F6B800"
+AZUL_MARCA, AMARILLO_MARCA, NOCHE_MARCA = "#2347C6", "#F6B800", "#14245E"
 
 LOGO_SVG = """<svg class="logo" viewBox="22 36 320 86" role="img" aria-label="plantiYA!" fill="none" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
-<g stroke="#2347C6"><circle cx="48" cy="78" r="18"/><path d="M30 60 V114 M80 44 V96"/><circle cx="110" cy="78" r="18"/>
+<g stroke="#FFFFFF"><circle cx="48" cy="78" r="18"/><path d="M30 60 V114 M80 44 V96"/><circle cx="110" cy="78" r="18"/>
 <path d="M128 60 V96 M142 96 V76 A16 16 0 0 1 174 76 V96 M190 48 V86 A10 10 0 0 0 200 96 H204 M182 64 H202 M216 66 V96"/></g>
 <g stroke="#F6B800"><path d="M230 60 V78 A16 16 0 0 0 262 78 V60 M262 78 V100 A14 14 0 0 1 248 114 H240"/><circle cx="292" cy="78" r="18"/>
 <path d="M310 60 V96 M328 44 V78"/></g>
@@ -1944,7 +1944,7 @@ def manifest():
         "name": "plantiYA!", "short_name": "plantiYA!",
         "description": "Carteles, portadas, animaciones y cierres de vídeo a partir de plantillas",
         "start_url": "/", "scope": "/", "display": "standalone",
-        "background_color": AZUL_MARCA, "theme_color": AZUL_MARCA, "lang": "es",
+        "background_color": AZUL_MARCA, "theme_color": NOCHE_MARCA, "lang": "es",
         "icons": [
             {"src": "/icono-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
             {"src": "/icono-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
@@ -2114,33 +2114,33 @@ HTML_BASE = r"""<!doctype html>
 <html lang="es"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#F4F1EC">
+<meta name="theme-color" content="#14245E">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icono-192.png">
 <link rel="apple-touch-icon" href="/icono-192.png">
 <meta name="mobile-web-app-capable" content="yes">
 <title>{{ titulo }} · plantiYA!</title>
 <style>
-:root{--fondo:#F4F1EC;--carta:#FFFFFF;--tinta:#1C1B1A;--suave:#77726B;--linea:#E3DED6;
+:root{--fondo:#F2F4FA;--carta:#FFFFFF;--tinta:#14245E;--suave:#5E6A8C;--linea:#DCE2F2;--noche:#14245E;--campo:#F7F9FD;
       --acento:#2347C6;--acento2:#E4EAFB;--amarillo:#F6B800;--ok:#2E8B57;--mal:#C0392B;--r:14px}
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--fondo);color:var(--tinta);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-header{position:sticky;top:0;z-index:20;background:var(--fondo);border-bottom:1px solid var(--linea);
+header{position:sticky;top:0;z-index:20;background:var(--noche);border-bottom:0;
   display:flex;align-items:center;gap:10px;padding:10px 14px}
 .marca{display:flex;align-items:center;text-decoration:none}
 .marca .logo{height:26px;width:auto;display:block}
 @media(max-width:480px){.marca .logo{height:19px} nav a{padding:7px 7px;font-size:13.5px} header{gap:6px}}
 .marca i{display:inline-block;width:20px;height:20px;border-radius:6px;background:var(--acento);box-shadow:inset -7px 0 0 var(--tinta)}
 nav{margin-left:auto;display:flex;gap:4px}
-nav a{color:var(--suave);text-decoration:none;padding:7px 10px;border-radius:999px;font-weight:600;font-size:14px}
-nav a.on{background:var(--tinta);color:#fff}
+nav a{color:#C9D3F5;text-decoration:none;padding:7px 10px;border-radius:999px;font-weight:600;font-size:14px}
+nav a.on{background:rgba(255,255,255,.16);color:#fff}
 main{max-width:820px;margin:0 auto;padding:14px 12px 110px}
 h1{font-size:22px;margin:6px 4px 12px}
 h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--suave);margin:22px 4px 10px}
 .carta{background:var(--carta);border:1px solid var(--linea);border-radius:var(--r);padding:14px;margin-bottom:12px}
 label{display:block;font-size:13px;font-weight:600;color:var(--suave);margin:12px 0 5px}
 input[type=text],input[type=date],input[type=time],input[type=number],select,textarea{
-  width:100%;font:inherit;padding:10px 12px;border:1px solid var(--linea);border-radius:10px;background:#FBFAF8;color:var(--tinta)}
+  width:100%;font:inherit;padding:10px 12px;border:1px solid var(--linea);border-radius:10px;background:#F7F9FD;color:var(--tinta)}
 textarea{min-height:70px;resize:vertical}
 input:focus,select:focus,textarea:focus{outline:2px solid var(--acento);border-color:transparent}
 input[type=color]{width:100%;height:42px;border:1px solid var(--linea);border-radius:10px;padding:3px;background:#fff}
@@ -2148,8 +2148,8 @@ input[type=range]{width:100%;accent-color:var(--acento)}
 .fila{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .fila3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:0;border-radius:12px;
-  padding:11px 15px;font:inherit;font-weight:700;cursor:pointer;text-decoration:none;background:var(--tinta);color:#fff}
-.btn.grande{width:100%;padding:15px;font-size:17px;background:var(--acento)}
+  padding:11px 15px;font:inherit;font-weight:700;cursor:pointer;text-decoration:none;background:var(--acento);color:#fff}
+.btn.grande{width:100%;padding:15px;font-size:17px;background:var(--amarillo);color:var(--noche)}
 .btn.claro{background:var(--acento2);color:var(--acento)}
 .btn.borde{background:transparent;color:var(--tinta);border:1px solid var(--linea)}
 .btn.mini{padding:8px 11px;font-size:14px;border-radius:10px}
@@ -2164,7 +2164,7 @@ input[type=range]{width:100%;accent-color:var(--acento)}
 .fija > div{max-width:820px;margin:0 auto;display:flex;gap:8px}
 .fija .btn{flex:1}
 .rejilla{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
-.pieza img{width:100%;aspect-ratio:1;object-fit:contain;background:repeating-conic-gradient(#e8e4dd 0 25%,#f6f3ee 0 50%) 50%/16px 16px;border-radius:10px}
+.pieza img{width:100%;aspect-ratio:1;object-fit:contain;background:repeating-conic-gradient(#E3E8F3 0 25%,#F4F6FB 0 50%) 50%/16px 16px;border-radius:10px}
 .subir{display:block;border:2px dashed var(--linea);border-radius:var(--r);padding:22px 14px;text-align:center;
   background:var(--carta);cursor:pointer;color:var(--suave);font-weight:600}
 .subir.ok{border-color:var(--acento);color:var(--tinta);background:var(--acento2)}
@@ -2177,8 +2177,8 @@ video.res{width:100%;max-height:60vh;border-radius:10px;background:#000;margin-t
   padding:10px 18px;border-radius:99px;font-weight:600;opacity:0;transition:opacity .3s;pointer-events:none;white-space:nowrap}
 .aviso.ver{opacity:1}
 .seg{display:flex;gap:6px}
-.seg button{flex:1;padding:9px 4px;border:1px solid var(--linea);border-radius:10px;background:#FBFAF8;font:inherit;font-size:14px;cursor:pointer}
-.seg button.on{background:var(--tinta);color:#fff;border-color:var(--tinta)}
+.seg button{flex:1;padding:9px 4px;border:1px solid var(--linea);border-radius:10px;background:#F7F9FD;font:inherit;font-size:14px;cursor:pointer}
+.seg button.on{background:var(--acento);color:#fff;border-color:var(--acento)}
 .guias{position:absolute;inset:0;pointer-events:none;z-index:45;overflow:hidden}
 .g-l{position:absolute;border:0 dashed}
 .g-c{border-color:rgba(0,229,255,.9)} .g-t{border-color:rgba(255,255,255,.55);border-style:dotted}
@@ -2740,7 +2740,7 @@ HTML_ANIM_USAR = r"""
 
 <h2>Foto de un instante (portada)</h2>
 <div class="carta">
-  <img id="previa" alt="" style="display:block;max-width:100%;max-height:55vh;margin:0 auto;border-radius:8px;background:repeating-conic-gradient(#e8e4dd 0 25%,#f6f3ee 0 50%) 50%/16px 16px">
+  <img id="previa" alt="" style="display:block;max-width:100%;max-height:55vh;margin:0 auto;border-radius:8px;background:repeating-conic-gradient(#E3E8F3 0 25%,#F4F6FB 0 50%) 50%/16px 16px">
   <div style="display:flex;gap:8px;align-items:center;margin-top:10px">
     <input type="range" id="barra" min="0" max="{{ t.duracion }}" step="0.05" style="flex:1">
     <span class="chip" id="instante">0,0 s</span>
@@ -2858,7 +2858,7 @@ HTML_CIERRE_USAR = r"""
 <div id="filas"></div>
 <button class="btn borde" style="width:100%" type="button" onclick="anadirFila()">＋ Otra fecha (un vídeo por cada una)</button>
 <button class="btn claro" style="width:100%;margin-top:10px" type="button" onclick="verPrevia()">👁️ Ver cómo queda el cierre</button>
-<img id="previa" alt="" style="display:none;max-width:100%;max-height:60vh;margin:10px auto 0;border-radius:8px;background:repeating-conic-gradient(#e8e4dd 0 25%,#f6f3ee 0 50%) 50%/16px 16px">
+<img id="previa" alt="" style="display:none;max-width:100%;max-height:60vh;margin:10px auto 0;border-radius:8px;background:repeating-conic-gradient(#E3E8F3 0 25%,#F4F6FB 0 50%) 50%/16px 16px">
 
 <button class="btn grande" style="margin-top:16px" id="bVideo" type="button" onclick="generar()">🎬 Generar vídeo con el cierre</button>
 <div id="resVideo"></div>
@@ -2997,10 +2997,10 @@ main{padding-top:8px}
 .pestanas button{flex:1;padding:10px 4px;border:0;border-bottom:3px solid transparent;background:none;font:inherit;font-weight:700;color:var(--suave);cursor:pointer}
 .pestanas button.on{color:var(--tinta);border-bottom-color:var(--acento)}
 .estilos{display:flex;gap:6px;margin-top:10px}
-.estilos button{flex:1;padding:10px;border:1px solid var(--linea);border-radius:10px;background:#FBFAF8;font:inherit;font-size:17px;cursor:pointer}
+.estilos button{flex:1;padding:10px;border:1px solid var(--linea);border-radius:10px;background:#F7F9FD;font:inherit;font-size:17px;cursor:pointer}
 .estilos button.on{background:var(--tinta);color:#fff}
 .pos9{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;max-width:220px}
-.pos9 button{aspect-ratio:1.6;border:1px solid var(--linea);border-radius:8px;background:#FBFAF8;cursor:pointer;font-size:16px}
+.pos9 button{aspect-ratio:1.6;border:1px solid var(--linea);border-radius:8px;background:#F7F9FD;cursor:pointer;font-size:16px}
 .bloque{border-top:1px solid var(--linea);margin-top:14px;padding-top:4px}
 .bloque > b{display:block;margin-top:8px;font-size:14px}
 #real{display:none;max-width:100%;max-height:70vh;margin:10px auto 0;border-radius:6px;box-shadow:0 2px 10px rgba(0,0,0,.2)}
@@ -3011,9 +3011,9 @@ main{padding-top:8px}
 .linea .fl{display:flex;align-items:center;gap:8px;height:26px}
 .linea .nm{width:92px;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;color:var(--suave)}
 .linea .fl.on .nm{color:var(--acento)}
-.linea .pista{position:relative;flex:1;height:14px;background:#F1EEE9;border-radius:7px;cursor:pointer;touch-action:none}
+.linea .pista{position:relative;flex:1;height:14px;background:#E9EDF7;border-radius:7px;cursor:pointer;touch-action:none}
 .transporte input[type=range]{height:32px}
-.linea .bar{position:absolute;top:0;bottom:0;background:#CFC9C0;border-radius:7px}
+.linea .bar{position:absolute;top:0;bottom:0;background:#BCC6E0;border-radius:7px}
 .linea .fl.on .bar{background:var(--acento)}
 .linea .bar i{position:absolute;top:0;bottom:0;background:rgba(0,0,0,.18)}
 .linea .cab{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--tinta);pointer-events:none}
