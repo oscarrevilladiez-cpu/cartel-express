@@ -40,7 +40,7 @@ from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageEnhance, ImageFil
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.18.0"
+VERSION = "3.19.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -388,8 +388,9 @@ def _img(nombre, x, y, w, h, **kw):
     return caja("imagen", nombre=nombre, x=x, y=y, w=w, h=h, **kw)
 
 
-def _cuad(c, cx, cy, s):
-    c["_cuad"] = (cx, cy, s)
+def _cuad(c, cx, cy, s, sub=(0, 0, 1, 1)):
+    """Caja cuadrada de lado s (% del lado corto) centrada en (cx, cy); sub = parte del cuadrado (x, y, ancho, alto en 0-1)."""
+    c["_cuad"] = (cx, cy, s, sub)
     return c
 
 
@@ -717,15 +718,253 @@ def pa_fanzine():
     return fo, cs, {"duracion": 8}
 
 
+
+# ---------------- CARTELES DE STAND-UP (segunda tanda, inspirados en carteles de comedia) ----------------
+MORADO2, VINO, KRAFT, NARANJA2, TURQUESA, MARINO, LILA = "#5B2A86", "#3B0A2A", "#E9DFD0", "#F28C28", "#1FB5B0", "#1E2A78", "#C9A7EB"
+
+
+def _circulo_precio(cx, cy, s, color, etiqueta, precio, texto_col=BLANCO, nombre="Precio"):
+    """Círculo con su etiqueta (GENERAL, VIP…) y el precio dentro."""
+    return [
+        _cuad(_forma("Círculo " + etiqueta.lower(), "elipse", 0, 0, 0, 0, color, sombra=True, sombra_op=35, sombra_x=0.3, sombra_y=0.5, sombra_blur=0.8), cx, cy, s),
+        _cuad(_t("Etiqueta " + etiqueta.lower(), etiqueta, 0, 0, 0, 0, color=texto_col, negrita=False, espaciado=0.15, tam=5), cx, cy, s, (0.15, 0.2, 0.7, 0.2)),
+        _cuad(_t(nombre, precio, 0, 0, 0, 0, campo="texto", color=texto_col, fuente="arialblack", tam=14), cx, cy, s, (0.12, 0.4, 0.76, 0.34)),
+    ]
+
+
+def pl_cinta():
+    return _fondo("color", "#F5C400"), [
+        _t("Presenta", "NOMBRE DE TU CLUB", 6, 4, 50, 9, campo="texto", color=VINO, fuente="bahn", alin_h="izquierda", alin_v="arriba", tam=7),
+        _img("Logo", 74, 4, 20, 10, marco=0.3, marco_color=VINO, editable=False),
+        _img("Foto", 14, 12, 50, 42),
+        *_circulo_precio(78, 26, 26, ROJO, "GENERAL", "15€"),
+        *_circulo_precio(66, 38, 22, "#E8344E", "VIP", "25€", nombre="Precio VIP"),
+        _forma("Pliegue", "rect", 7, 66, 10, 9, "#3E1A63", giro=-6),
+        _forma("Cinta 1", "rect", 4, 54, 82, 11, MORADO2, giro=-6),
+        _titulo(7, 54.5, 76, 10, texto="STAND-UP", color="#F5C400", fuente="arialblack"),
+        _forma("Cinta 2", "rect", 13, 64.5, 82, 11, MORADO2, giro=-6),
+        _t("Título 2", "COMEDIA", 16, 65, 76, 10, campo="texto", color="#F5C400", fuente="arialblack", mayus=True, giro=-6),
+        _fecha(36, 77, 58, 5, color=VINO, fuente="arialblack", alin_h="derecha", tam=9),
+        _hora(36, 82, 58, 4.5, color=VINO, fuente="arialblack", alin_h="derecha", tam=8),
+        _forma("Línea 1", "linea", 6, 88, 88, 0.4, VINO),
+        _t("Llamada", "¡ASEGURA HOY TU SITIO!", 6, 89, 36, 8, color=ROJO, fuente="arialblack", alin_h="izquierda", tam=6),
+        _entradas(44, 89, 50, 8, texto="Entradas en taquilla y en la web", color=VINO, alin_h="izquierda", tam=6),
+        _forma("Línea 2", "linea", 6, 98, 88, 0.4, VINO),
+    ]
+
+
+def pl_rasgado():
+    return _fondo("color", "#F7C600"), [
+        _forma("Papel", "rect", 58, -10, 70, 125, KRAFT, giro=4),
+        _t("Fondo de letras", "COMEDY NIGHT", -4, 8, 70, 60, color="#F7C600", borde=3, borde_color=BLANCO, opacidad=35, fuente="arialblack", tam=40, interlineado=0.8),
+        _t("Presenta", "TU CLUB\nPRESENTA", 6, 5, 36, 10, campo="texto", color=NEGRO, fuente="bahn", alin_h="izquierda", alin_v="arriba", tam=6),
+        _t("Precio", "10€", 66, 4, 30, 9, campo="texto", color=NEGRO, fuente="impact", alin_h="derecha", tam=12),
+        _t("Etiqueta precio", "ENTRADA", 66, 13, 30, 4, color=NEGRO, negrita=False, alin_h="derecha", tam=4),
+        _forma("Etiqueta negra", "rect", 70, 17.5, 26, 4.5, NEGRO),
+        _t("Extra", "BEBIDA INCLUIDA", 70, 17.8, 26, 4, campo="texto", color=BLANCO, negrita=False, tam=3.5),
+        _img("Foto", 22, 16, 62, 52, efectos=[{"e": "bn", "i": 100, "c1": "#000000", "c2": "#FFFFFF"}]),
+        _titulo(5, 60, 66, 17, texto="NOCHE DE COMEDIA", color=NEGRO, fuente="arialblack", alin_h="izquierda", interlineado=0.85, borde=3, borde_color=BLANCO),
+        _t("Con", "con", 14, 78, 12, 6, color=BLANCO, fuente="georgia", cursiva=True, negrita=False, tam=7, alin_h="derecha"),
+        _t("Artista", "NOMBRE ARTISTA", 27, 78, 40, 6, campo="texto", color=NEGRO, fuente="arialblack", alin_h="izquierda", tam=5, interlineado=0.9),
+        _fecha(70, 78, 26, 12, color=NEGRO, fuente="bahn", alin_h="derecha", fmt_fecha="corto", tam=6),
+        _lugar(5, 89, 36, 6, color=NEGRO, alin_h="izquierda", negrita=True, tam=4),
+        _forma("Separador", "rect", 43, 89, 0.4, 6, NEGRO),
+        _t("Redes", "@turedsocial", 46, 90, 30, 4, campo="texto", color=NEGRO, negrita=False, alin_h="izquierda", tam=4, espaciado=0.1),
+    ]
+
+
+def pl_marco_naranja():
+    return _fondo("degradado", "#FDB813", "#E8590C", 160), [
+        _t("Presenta", "TU CLUB PRESENTA", 15, 5, 70, 4, campo="texto", color=BLANCO, fuente="bahn", espaciado=0.1, tam=4),
+        _forma("Marco", "rect", 13, 10, 74, 27, NEGRO, 0, marco=0.8, marco_color=BLANCO, radio=2),
+        _titulo(17, 12, 66, 22, texto="STAND UP COMEDY", color=BLANCO, fuente="arialblack", interlineado=0.9),
+        _forma("Pegatina", "rect", 70, 7, 18, 6, ROJO, radio=1, giro=-6),
+        _t("Pegatina texto", "¡RISAS!", 70, 7.3, 18, 5.4, campo="texto", color=BLANCO, fuente="arialblack", giro=-6, tam=4),
+        _img("Foto", 8, 38, 84, 50, ajuste="cubrir", alin_v="arriba"),
+        _forma("Tira 1", "rect", 4, 55, 34, 5.5, BLANCO, giro=-6),
+        _fecha(5, 55.3, 32, 5, color=NARANJA2, fuente="arialblack", giro=-6, tam=4, fmt_fecha="corto"),
+        _forma("Tira 2", "rect", 2, 62, 38, 5.5, BLANCO, giro=-3),
+        _lugar(3, 62.3, 36, 5, color=NARANJA2, fuente="arialblack", giro=-3, tam=3.5, negrita=True),
+        _forma("Tira 3", "rect", 62, 55, 34, 5.5, BLANCO, giro=6),
+        _t("Artista", "ARTISTA 1", 63, 55.3, 32, 5, campo="texto", color=NARANJA2, fuente="arialblack", giro=6, tam=4),
+        _forma("Tira 4", "rect", 60, 62, 38, 5.5, BLANCO, giro=3),
+        _t("Artista 2", "ARTISTA 2", 61, 62.3, 36, 5, campo="texto", color=NARANJA2, fuente="arialblack", giro=3, tam=4),
+        _t("Teloneros", "TELONEROS", 15, 87, 70, 3, color=BLANCO, negrita=False, espaciado=0.2, tam=3),
+        _t("Nombres teloneros", "Nombre · Nombre · Nombre", 10, 90, 80, 3.5, campo="texto", color=BLANCO, tam=4),
+        _entradas(6, 94.5, 88, 3.5, texto="Entrada 8€ · Puertas a las 20:30 · Venta anticipada en la web", color=BLANCO, negrita=True, tam=3),
+    ]
+
+
+def pl_duo():
+    return _fondo("color", "#2E9BE8"), [
+        _forma("Mitad lila", "rect", 50, 0, 50, 100, "#B36BE0"),
+        _t("Presenta", "TU CLUB PRESENTA", 10, 3, 80, 3.5, campo="texto", color=BLANCO, negrita=False, espaciado=0.4, tam=3),
+        _forma("Fondo título", "rect", 14, 13, 74, 13, AMARILLO, giro=-2),
+        _forma("Pegatina", "rect", 16, 8.5, 36, 6, "#C86BD8", giro=-4),
+        _t("Antetítulo", "STAND-UP", 17, 8.8, 34, 5.4, campo="texto", color=BLANCO, fuente="arialblack", giro=-4, tam=5),
+        _titulo(12, 12, 78, 15, texto="COMEDY", color=NEGRO, fuente="impact"),
+        _t("Día", "31", 3, 30, 14, 8, campo="texto", color=BLANCO, fuente="impact", tam=10),
+        _t("Mes", "MAYO", 3, 38, 14, 4, campo="texto", color=BLANCO, fuente="bahn", tam=4),
+        _img("Foto", 12, 27, 80, 52, efectos=[{"e": "duotono", "i": 100, "c1": "#1B1464", "c2": "#FFFFFF"}]),
+        _forma("Faja", "rect", 8, 76, 84, 7, BLANCO, giro=-1),
+        _t("Artistas", "ARTISTA 1 · ARTISTA 2 · ARTISTA 3", 10, 76.6, 80, 5.8, campo="texto", color="#1565C0", fuente="arialblack", giro=-1, tam=4.5),
+        _entradas(6, 86, 88, 4, texto="PUERTAS 20:00 · ENTRADA 10€", color=BLANCO, negrita=True, espaciado=0.05, tam=4),
+        _img("Logo", 8, 91, 22, 7, editable=False),
+        _img("Logo 2", 39, 91, 22, 7, editable=False),
+        _img("Logo 3", 70, 91, 22, 7, editable=False),
+    ]
+
+
+def pl_rojo_micro():
+    return _fondo("color", "#E63946"), [
+        _fecha(8, 3, 84, 3.5, color=BLANCO, tam=3.5, fmt_fecha="largo"),
+        _titulo(6, 7, 88, 18, texto="STAND-UP COMEDIA", color=AMARILLO, fuente="impact", interlineado=0.9, sombra=True, sombra_color="#8B0F1A", sombra_op=100, sombra_x=0.5, sombra_y=0.5, sombra_blur=0),
+        _forma("Etiqueta", "rect", 18, 26, 64, 5.5, NEGRO),
+        _t("Artista", "TU NOMBRE DE CÓMICO", 19, 26.3, 62, 5, campo="texto", color=BLANCO, fuente="arialblack", tam=4),
+        _t("Precio", "PRECIO ENTRADA: 10€ (INCLUYE DOS CERVEZAS)", 10, 33, 80, 3.5, campo="texto", color=AMARILLO, tam=3),
+        _cuad(_img("Foto", 0, 0, 0, 0, forma="elipse", ajuste="cubrir", marco=1.2, marco_color=BLANCO), 52, 56, 46),
+        _cuad(_forma("Rayo 1", "estrella", 0, 0, 0, 0, AMARILLO, giro=12), 16, 46, 12),
+        _cuad(_forma("Rayo 2", "estrella", 0, 0, 0, 0, AMARILLO, giro=-10), 86, 66, 10),
+        _img("Micro", 4, 56, 30, 22, editable=False),
+        _t("Redes", "@turedsocial      @turedsocial      @turedsocial", 6, 82, 88, 3.5, campo="texto", color=BLANCO, negrita=False, tam=3),
+        _lugar(6, 87, 60, 7, texto="Dirección de la sala\nCiudad", color=BLANCO, alin_h="izquierda", tam=3.5),
+        _forma("Caja logo", "rect", 76, 86, 18, 10, NEGRO, 0, marco=0.3, marco_color=BLANCO),
+        _img("Logo", 77, 87, 16, 8),
+    ]
+
+
+def pl_turquesa():
+    return _fondo("color", TURQUESA), [
+        _forma("Etiqueta fecha", "rect", 22, 3, 56, 4.5, ROJO, radio=1),
+        _fecha(23, 3.3, 54, 4, color=BLANCO, tam=3.5, fmt_fecha="corto"),
+        _titulo(6, 9, 88, 18, texto="STAND-UP COMEDIA", color=AMARILLO, fuente="impact", interlineado=0.9, sombra=True, sombra_color=ROJO, sombra_op=100, sombra_x=0.6, sombra_y=0.6, sombra_blur=0),
+        _img("Foto", 4, 29, 48, 55, ajuste="contener", alin_v="abajo"),
+        _t("Artista", "TU NOMBRE DE CÓMICO", 52, 36, 44, 22, campo="texto", color=AMARILLO, fuente="impact", interlineado=0.9, sombra=True, sombra_color="#0B5F5C", sombra_op=100, sombra_x=0.4, sombra_y=0.4, sombra_blur=0),
+        _forma("Etiqueta precio", "rect", 54, 61, 40, 9, ROJO, radio=1),
+        _t("Precio", "PRECIO ENTRADA: 10€\nincluye dos cervezas", 55, 61.5, 38, 8, campo="texto", color=BLANCO, tam=3.5),
+        _forma("Pie", "rect", 0, 86, 100, 14, "#168F8B"),
+        _lugar(6, 88, 50, 8, texto="Dirección de la sala\nCiudad", color=BLANCO, alin_h="izquierda", tam=3.5),
+        _t("Redes", "@turedsocial", 50, 89, 26, 4, campo="texto", color=BLANCO, negrita=False, tam=3),
+        _img("Logo", 78, 87.5, 16, 10, editable=False),
+    ]
+
+
+def pl_naranja_sonrisa():
+    return _fondo("color", "#F7931E"), [
+        _fecha(8, 3, 84, 3.5, color=BLANCO, tam=3.5),
+        _titulo(6, 7, 88, 18, texto="STAND-UP COMEDIA", color=BLANCO, fuente="arialblack", interlineado=0.9),
+        _cuad(_forma("Círculo", "elipse", 0, 0, 0, 0, "#FFB547"), 50, 46, 50),
+        _cuad(_img("Foto", 0, 0, 0, 0, forma="elipse", ajuste="cubrir"), 50, 46, 46),
+        _t("Artista", "Tu nombre de cómica", 10, 64, 80, 8, campo="texto", color=BLANCO, fuente="georgia", cursiva=True, negrita=True, tam=9),
+        _forma("Etiqueta precio", "rect", 22, 74, 56, 8, "#2B1B10", radio=1),
+        _t("Precio", "PRECIO ENTRADA: 10€\nincluye dos cervezas", 23, 74.5, 54, 7, campo="texto", color=AMARILLO, tam=3.5),
+        _lugar(10, 85, 80, 6, texto="Dirección de la sala · Ciudad", color=BLANCO, negrita=True, tam=3.5),
+        _img("Logo", 6, 90, 16, 8, editable=False),
+        _t("Web", "www.tuweb.com", 60, 93, 34, 3, campo="texto", color=BLANCO, negrita=False, alin_h="derecha", tam=3),
+    ]
+
+
+def pl_azul_ola():
+    return _fondo("color", MARINO), [
+        _cuad(_forma("Ola", "elipse", 0, 0, 0, 0, "#2FB3C4"), 95, 70, 110),
+        _t("Presenta", "NOMBRE DE TU CLUB", 6, 4, 60, 4, campo="texto", color=BLANCO, alin_h="izquierda", tam=3.5),
+        _titulo(5, 9, 68, 18, texto="STAND-UP COMEDIA", color=BLANCO, fuente="arialblack", cursiva=True, alin_h="izquierda", interlineado=0.9),
+        _img("Icono", 74, 8, 20, 16, editable=False),
+        _t("Etiqueta general", "GENERAL", 6, 31, 18, 3, color="#9FB4FF", negrita=False, alin_h="izquierda", tam=3),
+        _t("Precio", "15€", 6, 34, 18, 7, campo="texto", color=AMARILLO, fuente="arialblack", alin_h="izquierda", tam=9),
+        _t("Etiqueta VIP", "VIP", 26, 31, 18, 3, color="#9FB4FF", negrita=False, alin_h="izquierda", tam=3),
+        _t("Precio VIP", "25€", 26, 34, 18, 7, campo="texto", color=AMARILLO, fuente="arialblack", alin_h="izquierda", tam=9),
+        _fecha(6, 46, 46, 5, color=AMARILLO, fuente="arialblack", alin_h="izquierda", tam=5, fmt_fecha="corto"),
+        _hora(6, 51, 46, 4, color=AMARILLO, alin_h="izquierda", tam=4),
+        _sub(6, 57, 46, 12, texto="Únete a una noche de risas con los mejores cómicos de la ciudad.", color=BLANCO, alin_h="izquierda", alin_v="arriba", tam=3.5),
+        _img("Foto", 46, 34, 54, 66, ajuste="contener", alin_v="abajo"),
+        _forma("Caja reserva", "rect", 6, 72, 44, 12, MARINO, 0, marco=0.3, marco_color=AMARILLO, radio=1.5),
+        _t("Llamada", "¡ASEGURA TU SITIO!", 8, 73, 40, 4, color=AMARILLO, alin_h="izquierda", tam=4),
+        _entradas(8, 77.5, 40, 6, texto="Reservas: 600 000 000", color=BLANCO, alin_h="izquierda", tam=3.5),
+        _img("Logo", 6, 88, 18, 9, editable=False),
+    ]
+
+
+def pl_psicodelico():
+    capas = []
+    colores = ["#FF4FA3", "#FFD400", "#7B2FF7", "#FF7A1A", "#00C2FF", "#FF4FA3", "#FFD400"]
+    for i, col in enumerate(colores):
+        capas.append(_cuad(_forma(f"Anillo {i + 1}", "elipse", 0, 0, 0, 0, col), 50, 36, 150 - i * 20))
+    return _fondo("color", "#FF4FA3"), capas + [
+        _cuad(_img("Foto", 0, 0, 0, 0, forma="elipse", ajuste="cubrir", marco=1, marco_color=BLANCO), 50, 36, 34),
+        *_circulo_precio(84, 52, 18, AMARILLO, "VIP", "25€", texto_col=NEGRO, nombre="Precio VIP"),
+        *_circulo_precio(16, 52, 18, "#00C2FF", "GENERAL", "15€", texto_col=NEGRO),
+        _forma("Banda", "rect", 0, 62, 100, 36, "#3A0CA3"),
+        _t("Presenta", "NOMBRE DE TU CLUB", 10, 64, 80, 4, campo="texto", color=BLANCO, tam=3.5),
+        _titulo(6, 68, 88, 15, texto="STAND-UP COMEDIA", color=AMARILLO, fuente="impact", interlineado=0.9),
+        _fecha(6, 85, 44, 5, color=BLANCO, fuente="arialblack", alin_h="izquierda", tam=4, fmt_fecha="corto"),
+        _lugar(50, 85, 44, 10, texto="Dirección de la sala\nCiudad", color=BLANCO, alin_h="derecha", tam=3),
+        _img("Logo", 6, 90.5, 16, 7, editable=False),
+    ]
+
+
+def pl_curso():
+    filas = []
+    for i, (dia, hora) in enumerate([("MARTES", "de 19 a 21 h"), ("MIÉRCOLES", "de 19 a 21 h"), ("SÁBADOS", "de 11 a 13 h")]):
+        y = 50 + i * 7
+        filas += [_forma(f"Día {i + 1}", "rect", 6, y, 24, 5.5, "#5B2A86", radio=1),
+                  _t(f"Día {i + 1} texto", dia, 6, y + 0.2, 24, 5, campo="texto", color=BLANCO, tam=3.5),
+                  _t(f"Horario {i + 1}", hora, 32, y + 0.2, 28, 5, campo="texto", color="#3B1E5E", negrita=False, alin_h="izquierda", tam=3.5)]
+    return _fondo("color", LILA), [
+        _forma("Fondo cabecera", "rect", 6, 8, 46, 7, "#5B2A86"),
+        _t("Antetítulo", "CURSO DE", 7, 8.5, 44, 6, campo="texto", color=BLANCO, fuente="arialblack", tam=6),
+        _titulo(6, 15, 70, 14, texto="STAND UP", color="#3B1E5E", fuente="arialblack", alin_h="izquierda"),
+        _sub(6, 30, 56, 10, texto="Aprende a escribir y actuar tus propios monólogos con cómicos profesionales.", color="#3B1E5E", alin_h="izquierda", alin_v="arriba", tam=3.5),
+        _t("Plazas", "PLAZAS LIMITADAS", 6, 43, 56, 5, campo="texto", color="#5B2A86", fuente="arialblack", alin_h="izquierda", tam=5),
+        *filas,
+        _img("Foto", 46, 50, 54, 50, ajuste="contener", alin_v="abajo", alin_h="derecha"),
+        _t("Redes", "@turedsocial\n@turedsocial", 6, 74, 40, 7, campo="texto", color="#3B1E5E", negrita=False, alin_h="izquierda", tam=3.5),
+        _lugar(6, 82, 44, 7, texto="Dirección de la escuela\nCiudad", color="#3B1E5E", alin_h="izquierda", tam=3.5),
+        _img("Logo", 6, 90, 18, 8, editable=False),
+    ]
+
+
+def animar_auto(fabrica, duracion=8):
+    """Versión animada automática de un cartel: entra todo escalonado, cada cosa con un efecto que le pega."""
+    def f():
+        fo, cs = fabrica()[:2]
+        visibles = 0
+        for c in cs:
+            grande = c["w"] > 80 and c["h"] > 80
+            if grande:  # fondos y anillos grandes: aparecen ya al principio
+                _a(c, "fundido", 0, 0.5)
+                continue
+            t = round(0.2 + visibles * 0.22, 2)
+            visibles += 1
+            if c["tipo"] == "imagen":
+                _a(c, "fundido", t, 0.8, durante="zoom_lento" if c["nombre"].startswith("Foto") else "nada")
+            elif c.get("texto") == "" and c.get("campo") == "fijo":   # formas
+                _a(c, "pop" if c.get("forma") in ("elipse", "estrella", "corazon") else "barrido", t, 0.5)
+            elif c["nombre"].startswith("Título"):
+                _a(c, "zoom", t, 0.6, durante="latido")
+            else:
+                _a(c, "deslizar_arriba", t, 0.5)
+        return fo, cs, {"duracion": duracion}
+    return f
+
+
+NUEVOS_CARTELES = [("cinta", "Cinta y precios", pl_cinta), ("rasgado", "Papel rasgado", pl_rasgado),
+                   ("marco_naranja", "Marco naranja", pl_marco_naranja), ("duo", "Dúo de color", pl_duo),
+                   ("rojo_micro", "Rojo con micro", pl_rojo_micro), ("turquesa", "Turquesa cómico", pl_turquesa),
+                   ("naranja_sonrisa", "Naranja y sonrisa", pl_naranja_sonrisa), ("azul_ola", "Azul con ola", pl_azul_ola),
+                   ("psicodelico", "Psicodélico", pl_psicodelico), ("curso", "Curso o taller", pl_curso)]
+
+
 PLANTILLAS_SALIDA = {
     "cartel": [("neon", "Neón de club", pl_neon), ("comic", "Cómic ¡Pum!", pl_comic), ("cine", "Cine clásico", pl_cine),
                ("minimal", "Minimal", pl_minimal), ("pop", "Pop art", pl_pop), ("retro", "Retro 70", pl_retro),
                ("foto", "Foto protagonista", pl_foto), ("teatro", "Teatro", pl_teatro), ("micro", "Stand-up y foco", pl_micro),
-               ("fanzine", "Fanzine", pl_fanzine)],
+               ("fanzine", "Fanzine", pl_fanzine)] + NUEVOS_CARTELES,
     "animacion": [("neon", "Neón que parpadea", pa_neon), ("comic", "Cómic a golpes", pa_comic), ("cine", "Títulos de cine", pa_cine),
                   ("minimal", "Minimal con máquina", pa_minimal), ("pop", "Pop con rebote", pa_pop), ("retro", "Atardecer retro", pa_retro),
                   ("foto", "Foto que se acerca", pa_foto), ("teatro", "Se abre el telón", pa_teatro), ("micro", "Foco y micro", pa_micro),
-                  ("fanzine", "Fanzine recortado", pa_fanzine)],
+                  ("fanzine", "Fanzine recortado", pa_fanzine)] +
+                 [(k, n + " (animado)", animar_auto(f)) for k, n, f in NUEVOS_CARTELES],
     "portada": [("banda", "Banda inferior", pp_banda), ("gigante", "Título gigante", pp_gigante), ("pegatina", "Pegatina", pp_pegatina),
                 ("bocadillo", "Bocadillo de cómic", pp_bocadillo), ("neon", "Marco neón", pp_neon), ("cine", "Cine (franjas)", pp_cine),
                 ("minimal", "Minimal", pp_minimal), ("episodio", "Número de episodio", pp_episodio), ("noticia", "Última hora", pp_noticia),
@@ -747,9 +986,10 @@ def aplicar_plantilla(p, clave):
     horizontal = W > H * 1.15
     for c in cajas_:
         if "_cuad" in c:
-            cx, cy, s = c.pop("_cuad")
-            c["w"], c["h"] = round(s * m / W, 1), round(s * m / H, 1)
-            c["x"], c["y"] = round(cx - c["w"] / 2, 1), round(cy - c["h"] / 2, 1)
+            cx, cy, s, (fx, fy, fw, fh) = c.pop("_cuad")
+            sw, sh = s * m / W, s * m / H
+            c["x"], c["y"] = round(cx - sw / 2 + fx * sw, 1), round(cy - sh / 2 + fy * sh, 1)
+            c["w"], c["h"] = round(sw * fw, 1), round(sh * fh, 1)
         elif horizontal and c["tipo"] == "texto" and c.get("campo") != "fijo":
             # en horizontal los textos se estrechan un poco hacia el centro para no quedar como cintas
             c["x"], c["w"] = round(50 - (50 - c["x"]) * 0.75, 1), round(c["w"] * 0.75, 1)
