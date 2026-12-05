@@ -40,7 +40,7 @@ from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageEnhance, ImageFil
 # ============================================================
 #  AJUSTES
 # ============================================================
-VERSION = "3.19.0"
+VERSION = "3.20.0"
 REPO_GITHUB = "oscarrevilladiez-cpu/cartel-express"   # de aquí se descargan las actualizaciones
 PUERTO = 5080          # puerto de la web
 DIAS_GUARDAR = 14      # los vídeos e imágenes generados se borran solos pasados estos días
@@ -327,7 +327,7 @@ def fondo_defecto(tipo_pieza="cartel"):
             "color2": "#E8552D", "color3": "", "angulo": 180,
             "opacidad": 0 if tipo_pieza == "portada" else 100,
             "imagen": "", "oscurecer": 35, "desenfoque": 0, "kenburns": "acercar", "mov": False,
-            "fotos": [], "intensidad": "suave", "efectos": []}
+            "fotos": [], "intensidad": "suave", "efectos": [], "animar": True}
 
 
 # ============================================================
@@ -1149,7 +1149,8 @@ def limpiar_pieza(d, previa=None):
                   "mov": bool(fd.get("mov")),
                   "intensidad": fd.get("intensidad") if fd.get("intensidad") in INTENSIDAD_KB else "medio",
                   "fotos": limpiar_fotos(fd.get("fotos")) if p.get("tipo") in TIPOS_ANIMADOS else [],
-                  "efectos": limpiar_efectos(fd.get("efectos"))}
+                  "efectos": limpiar_efectos(fd.get("efectos")),
+                  "animar": bool(fd.get("animar", True))}
     fo = p["fondo"]
     if fo["fotos"]:
         fo["imagen"], fo["kenburns"] = fo["fotos"][0]["imagen"], fo["fotos"][0]["kb"]
@@ -2108,19 +2109,22 @@ class Escena:
         fo = pieza["fondo"]
         self.fo = fo
         self.z = INTENSIDAD_KB.get(fo.get("intensidad"), ZOOM_KB)
+        animar = fo.get("animar", True) is not False   # con el fondo quieto: sin movimiento de fotos, degradado ni grano
         self.fotos = []   # [(imagen preparada, movimiento)]
         if fo.get("tipo") == "imagen":
             lista = fo.get("fotos") or ([{"imagen": fo["imagen"], "kb": fo.get("kenburns", "no")}] if fo.get("imagen") else [])
             for i, f in enumerate(lista[:MAX_FOTOS]):
                 kb = KB_AUTO[i % len(KB_AUTO)] if f.get("kb") == "auto" else f.get("kb", "no")
-                im = imagen_de_fondo(dict(fo, imagen=f["imagen"]), self.W, self.H, self.z if kb != "no" else 1.0, "fijos")
+                if not animar:
+                    kb = "no"
+                im = imagen_de_fondo(dict(fo, imagen=f["imagen"]), self.W, self.H, self.z if kb != "no" else 1.0, "fijos" if animar else "todos")
                 if im is not None:
                     self.fotos.append((im, kb))
-        self.mov = fo.get("tipo") == "degradado" and fo.get("mov")
+        self.mov = animar and fo.get("tipo") == "degradado" and fo.get("mov")
         quieta = len(self.fotos) == 1 and self.fotos[0][1] == "no"
         self.base = None if self.mov else (self.fotos[0][0] if quieta else fondo_color_o_degradado(fo, self.W, self.H))
         self.animar_fotos = bool(self.fotos) and not quieta
-        self.fx_moviles = fo.get("efectos") if (self.fotos and efectos_moviles(fo.get("efectos"))) else None
+        self.fx_moviles = fo.get("efectos") if (animar and self.fotos and efectos_moviles(fo.get("efectos"))) else None
         self._grad = {}
         self.valores, self.ejemplo = valores or {}, ejemplo
         self.capas = []
@@ -5069,7 +5073,7 @@ function fondoFotos(){
     if(!r){ el.style.backgroundImage = ''; el.dataset.src = ''; el.style.opacity = 0; el.style.transform = ''; return; }
     const url = urlFoto(r.img, fo.efectos);
     if(el.dataset.src !== url){ el.style.backgroundImage = `url("${url}")`; el.dataset.src = url; }
-    const e = encuadre(r.kb, r.p, Z);
+    const e = encuadre(fo.animar === false ? 'no' : r.kb, r.p, Z);
     el.style.opacity = j === 0 ? 1 : r.alfa;
     el.style.filter = fo.desenfoque > 0 ? `blur(${bs * fo.desenfoque / 200}px)` : '';
     el.style.transform = `translate(${-e.ux * e.z * Ws}px, ${-e.uy * e.z * Hs}px) scale(${e.z})`;
@@ -5080,7 +5084,7 @@ function aplicarTiempo(){
   if(ES_CIERRE) sincronizarCierre();
   const Ws = esc.clientWidth, Hs = esc.clientHeight, dur = +T.duracion, fo = T.fondo;
   esc.classList.toggle('pausa', !reproduciendo);
-  if(fo.tipo === 'degradado' && fo.mov) $('bgColor').style.background = fondoCSS(fo, +fo.angulo + GIRO * tiempo / dur);
+  if(fo.tipo === 'degradado' && fo.mov && fo.animar !== false) $('bgColor').style.background = fondoCSS(fo, +fo.angulo + GIRO * tiempo / dur);
   fondoFotos();
   esc.querySelectorAll('.el').forEach(d => {
     const c = T.cajas.find(x => x.id === d.dataset.id); if(!c) return;
@@ -5726,6 +5730,9 @@ function pintarCapas(){
 function panelFondo(pn){
   const fo = T.fondo;
   let h = `<p class="nota" style="margin-top:0">Tamaño de la pieza: <b>${T.ancho}×${T.alto}</b>. Toca una caja del lienzo para editarla.</p>`;
+  if(ES_ANIM) h += `<div class="bloque" style="margin-top:0">` + campoHTML({k: 'animar', t: 'check', l2: '<b>Animar el fondo</b>'}) +
+    `<p class="nota" style="margin:2px 0 0">${fo.animar === false ? 'El fondo se queda quieto: solo se mueven las cajas. Si pones varias fotos, siguen pasando una tras otra, pero sin moverse.'
+      : 'Las fotos se mueven (zoom o panorámica), el degradado puede girar y el grano o la película antigua se agitan.'}</p></div>`;
   h += `<label>Tipo de fondo</label>` + segHTML('tipo', [['color', 'Color'], ['degradado', 'Degradado'], ['imagen', 'Imagen']]);
   if(fo.tipo === 'degradado'){
     h += `<div class="fila3">${campoHTML({k: 'color', l: 'Color 1', t: 'color'})}${campoHTML({k: 'color2', l: 'Color 2', t: 'color'})}
@@ -5736,19 +5743,19 @@ function panelFondo(pn){
   } else {
     h += campoHTML({k: 'color', l: fo.tipo === 'imagen' ? 'Color (se ve mientras no haya imagen)' : 'Color', t: 'color'});
   }
-  if(ES_ANIM && fo.tipo === 'degradado') h += campoHTML({k: 'mov', t: 'check', l2: 'Degradado en movimiento (va girando poco a poco)'});
+  if(ES_ANIM && fo.animar !== false && fo.tipo === 'degradado') h += campoHTML({k: 'mov', t: 'check', l2: 'Degradado en movimiento (va girando poco a poco)'});
   h += campoHTML({k: 'opacidad', l: 'Opacidad', t: 'range', min: 0, max: 100, u: '%'});
   h += `<p class="nota">Por debajo de 100% el fondo es transparente (útil para ponerlo encima de un vídeo).</p>`;
   if(fo.tipo === 'imagen' && ES_ANIM){
     fo.fotos = fo.fotos || [];
     h += `<div class="bloque"><b>📷 Fotos del fondo</b><p class="nota">Pon una sola o varias (hasta 8): se reparten la duración y pasan de una a otra con un fundido. Cada una con su movimiento.</p>
       <div class="fotosFondo">` + fo.fotos.map((f, i) => `<div class="fotoF"><img src="/recurso/${f.imagen}" alt="">
-        <select data-fi="${i}">${MOVS_FOTO.map(([v, l]) => `<option value="${v}"${f.kb === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
+        <select data-fi="${i}" ${fo.animar === false ? 'disabled' : ''}>${MOVS_FOTO.map(([v, l]) => `<option value="${v}"${f.kb === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
         ${i > 0 ? `<button class="btn mini borde" type="button" data-fs="${i}" title="Subir">▲</button>` : ''}
         <button class="btn mini borde" type="button" data-fq="${i}" title="Quitar">✕</button></div>`).join('') + `</div>
       ${fo.fotos.length < 8 ? `<label>＋ Añadir fotos</label><input type="file" accept="image/*" multiple id="subirFotos">` : ''}
       ${fo.fotos.length > 1 ? `<button class="btn mini borde" type="button" id="todasAuto">🔀 Todas en automático variado</button>` : ''}</div>`;
-    if(fo.fotos.length) h += campoHTML({k: 'intensidad', l: 'Fuerza del movimiento', t: 'select', o: [['suave', 'Suave'], ['medio', 'Media'], ['marcado', 'Marcada']]}) +
+    if(fo.fotos.length) h += (fo.animar === false ? '' : campoHTML({k: 'intensidad', l: 'Fuerza del movimiento', t: 'select', o: [['suave', 'Suave'], ['medio', 'Media'], ['marcado', 'Marcada']]})) +
       campoHTML({k: 'oscurecer', l: 'Oscurecer', t: 'range', min: 0, max: 95, u: '%'}) + campoHTML({k: 'desenfoque', l: 'Desenfocar', t: 'range', min: 0, max: 20, step: 0.5});
   } else if(fo.tipo === 'imagen'){
     h += `<label>Imagen de fondo</label><input type="file" accept="image/*" id="subirFondo">`;
@@ -5757,7 +5764,7 @@ function panelFondo(pn){
   }
   if(fo.tipo === 'imagen') h += `<p class="nota">Los efectos de la foto (cómic, película…) están en el botón ✨ Efectos de abajo.</p>`;
   pn.innerHTML = h;
-  enlazar(pn, fo);
+  enlazar(pn, fo, ['animar']);
   pn.querySelectorAll('[data-a]').forEach(b => b.onclick = () => { antes(); fo.angulo = +b.dataset.a; despues(); pintarPanel(); dibujar(); });
   const c3 = $('c3'); if(c3) c3.onclick = () => { antes(); fo.color3 = '#FFD400'; despues(); pintarPanel(); dibujar(); };
   const q3 = $('q3'); if(q3) q3.onclick = () => { antes(); fo.color3 = ''; despues(); pintarPanel(); dibujar(); };
